@@ -38,7 +38,7 @@
     button.small { padding: 8px 12px; font-size: 0.84rem; width: auto; margin-top: 0; }
     label { display: block; font-size: 0.85rem; color: var(--muted); margin-top: 10px; }
     label:first-child { margin-top: 0; }
-    input {
+    input, select {
       width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border);
       background: #0f172a; color: var(--text); font-size: 0.98rem; margin-top: 6px;
     }
@@ -53,6 +53,8 @@
     .badge.off { background: rgba(148,163,184,0.2); color: var(--muted); }
     .hidden { display: none !important; }
     .hint { font-size: 0.8rem; color: var(--muted); line-height: 1.4; margin-top: 8px; }
+    .hint.warn-text { color: #fcd34d; }
+    .stats-line { font-size: 0.8rem; color: #cbd5e1; margin-top: 8px; font-variant-numeric: tabular-nums; }
     .cam-item { padding: 10px 0; border-bottom: 1px solid var(--border); }
     .cam-item:last-child { border-bottom: none; padding-bottom: 0; }
     details summary { cursor: pointer; font-weight: 600; font-size: 0.92rem; color: var(--muted); user-select: none; }
@@ -121,6 +123,12 @@
       <input id="camNameInput" value="Sala" placeholder="Ex: Sala, Garagem" />
       <label for="pairCodeInput">Código de Pareamento (6 dígitos)</label>
       <input id="pairCodeInput" placeholder="Ex: A1B2C3" style="text-transform:uppercase;" maxlength="8" />
+      <label for="qualitySelect">Qualidade do Vídeo</label>
+      <select id="qualitySelect">
+        <option value="low">Baixa — 360p, 12 fps, 250 kbps (mais estável)</option>
+        <option value="med" selected>Estável — 480p, 15 fps, 500 kbps (recomendado)</option>
+        <option value="hd">Alta — 720p, 20 fps, 1.2 Mbps</option>
+      </select>
       <button onclick="startCameraAndPair()">Parear e Iniciar Câmera</button>
       <div class="btn-group">
         <button id="btnSwitchCam" class="secondary small hidden" onclick="switchCamera()">Trocar Câmera</button>
@@ -130,6 +138,7 @@
         <span class="hint" style="margin-top:0;">Conexão com Monitor:</span>
         <span id="camIceBadge" class="badge off">Aguardando</span>
       </div>
+      <div id="wakeLockStatus" class="hint"></div>
     </div>
 
     <div class="card">
@@ -165,6 +174,7 @@
         <span id="iceBadge" class="badge off">Aguardando</span>
       </div>
       <video id="remoteVideo" autoplay playsinline muted></video>
+      <div id="liveStats" class="stats-line"></div>
       <div class="btn-group">
         <button id="btnAudio" class="secondary small" onclick="toggleRemoteAudio()">Som: Mudo (Ouvir)</button>
         <button id="btnTalk" class="secondary small" onclick="toggleTalkBack()">Falar: OFF</button>
@@ -201,12 +211,27 @@
     const db = getFirestore(app, "sentinelacam-db");
 
     const TURN_STORAGE_KEY = "sentinelacam_turn_cfg_v1";
+    const DEFAULT_LIVE_HINT = 'O vídeo inicia mudo para evitar bloqueio automático do navegador. Toque em "Som: Mudo (Ouvir)" para ativar o áudio da câmera.';
+    const CAMERA_HIDDEN_WARN = "A tela do celular câmera apagou ou o Chrome foi minimizado — mantenha o Chrome aberto com Modo Tela Preta";
+    const MAX_AUTO_RECONNECTS = 5;
+    const DISCONNECT_BACKOFF_MS = [4000, 6000, 10000, 10000, 10000];
+    const FAILED_RETRY_MS = 3000;
+
+    const QUALITY_PRESETS = {
+      low: { width: 640, height: 360, frameRate: 12, maxBitrate: 250_000 },
+      med: { width: 854, height: 480, frameRate: 15, maxBitrate: 500_000 },
+      hd:  { width: 1280, height: 720, frameRate: 20, maxBitrate: 1_200_000 }
+    };
+
+    function getSelectedQuality() {
+      const el = document.getElementById("qualitySelect");
+      return QUALITY_PRESETS[el ? el.value : "med"] || QUALITY_PRESETS.med;
+    }
 
     function buildIceConfig() {
+      // Keep 2 fast public STUN servers to avoid Chrome >2 STUN discovery slowdown
       const iceServers = [
         { urls: "stun:stun.l.google.com:19302" },
-        { urls: "stun:stun1.l.google.com:19302" },
-        { urls: "stun:stun2.l.google.com:19302" },
         { urls: "stun:stun.cloudflare.com:3478" }
       ];
       try {
@@ -271,12 +296,35 @@
     let heartbeatTimer = null;
     let activeMonitorCamera = null;
     let pairedCameraId = null;
+    let cameraVideoSender = null;
+
+    // Auto-reconnect & stats state (Monitor)
+    let autoReconnectTimer = null;
+    let reconnectAttempt = 0;
+    let statsTimer = null;
+    let latestCamerasMap = new Map();
 
     // Listener tracking so we always unsubscribe cleanly
     let monitorRosterUnsub = null;
     let callUnsubs = [];
 
+    function clearAutoReconnectTimer() {
+      if (autoReconnectTimer) {
+        clearTimeout(autoReconnectTimer);
+        autoReconnectTimer = null;
+      }
+    }
+
+    function stopStatsMonitor() {
+      if (statsTimer) {
+        clearInterval(statsTimer);
+        statsTimer = null;
+      }
+    }
+
     function clearCallListeners() {
+      clearAutoReconnectTimer();
+      stopStatsMonitor();
       callUnsubs.forEach((fn) => {
         try { fn(); } catch (_) {}
       });
@@ -298,24 +346,86 @@
       }
     }
 
+    function setWakeLockStatus(msg, isWarn = false) {
+      const el = document.getElementById("wakeLockStatus");
+      if (!el) return;
+      el.textContent = msg;
+      el.className = isWarn ? "hint warn-text" : "hint";
+    }
+
     function stopWakeLock() {
       if (wakeLock) {
         wakeLock.release().catch(() => {});
         wakeLock = null;
       }
+      setWakeLockStatus("");
     }
 
     async function acquireWakeLock() {
-      if (!isCameraModeActive || !("wakeLock" in navigator)) return;
+      if (!isCameraModeActive) return;
+      if (!("wakeLock" in navigator)) {
+        setWakeLockStatus("Wake Lock indisponível — ajuste o tempo de tela do Android para nunca desligar", true);
+        return;
+      }
       try {
         wakeLock = await navigator.wakeLock.request("screen");
-        wakeLock.addEventListener("release", () => { wakeLock = null; });
+        setWakeLockStatus("Tela mantida acesa: Sim");
+        wakeLock.addEventListener("release", () => {
+          wakeLock = null;
+          if (isCameraModeActive && document.visibilityState === "visible") {
+            setWakeLockStatus("Wake Lock liberado — ajuste o tempo de tela do Android para nunca desligar", true);
+          }
+        });
+      } catch (_) {
+        setWakeLockStatus("Wake Lock indisponível — ajuste o tempo de tela do Android para nunca desligar", true);
+      }
+    }
+
+    async function reportCameraVisibility() {
+      if (!pairedCameraId || !isCameraModeActive) return;
+      try {
+        await setDoc(doc(db, "cameras", pairedCameraId), {
+          pageVisible: !document.hidden,
+          lastSeen: Date.now()
+        }, { merge: true });
       } catch (_) {}
     }
 
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && isCameraModeActive) {
-        acquireWakeLock();
+    async function ensureLocalStreamAlive() {
+      if (!isCameraModeActive) return;
+      const videoTrack = localStream?.getVideoTracks?.()[0];
+      if (!localStream || !videoTrack || videoTrack.readyState === "ended") {
+        try {
+          const newStream = await openLocalMedia(currentFacingMode);
+          const newVideoTrack = newStream.getVideoTracks()[0];
+          const newAudioTrack = newStream.getAudioTracks()[0];
+          if (pc) {
+            if (newVideoTrack) {
+              const vSender = pc.getSenders().find((s) => s.track && s.track.kind === "video") || cameraVideoSender;
+              if (vSender) {
+                await vSender.replaceTrack(newVideoTrack);
+                cameraVideoSender = vSender;
+                await applyVideoQualityCap(vSender);
+              }
+            }
+            if (newAudioTrack) {
+              const aSender = pc.getSenders().find((s) => s.track && s.track.kind === "audio");
+              if (aSender) await aSender.replaceTrack(newAudioTrack);
+            }
+          }
+          if (localStream) localStream.getTracks().forEach((t) => t.stop());
+          localStream = newStream;
+          document.getElementById("localVideo").srcObject = localStream;
+        } catch (_) {}
+      }
+    }
+
+    document.addEventListener("visibilitychange", async () => {
+      if (!isCameraModeActive) return;
+      await reportCameraVisibility();
+      if (document.visibilityState === "visible") {
+        await acquireWakeLock();
+        await ensureLocalStreamAlive();
       }
     });
 
@@ -346,23 +456,33 @@
       el.className = mapped.cls;
     }
 
+    function setLiveHint(text, isWarn = false) {
+      const el = document.getElementById("liveHint");
+      if (!el) return;
+      el.textContent = text;
+      el.className = isWarn ? "hint warn-text" : "hint";
+    }
+
+    function refreshLiveHintForActiveCamera(fallbackText = DEFAULT_LIVE_HINT) {
+      if (!activeMonitorCamera) return;
+      const camData = latestCamerasMap.get(activeMonitorCamera.id);
+      if (camData && camData.pageVisible === false) {
+        setLiveHint(CAMERA_HIDDEN_WARN, true);
+      } else {
+        setLiveHint(fallbackText, false);
+      }
+    }
+
     async function ensureAuth() {
       if (auth.currentUser) return auth.currentUser.uid;
       const res = await signInAnonymously(auth);
       return res.user.uid;
     }
 
-    function escapeText(value) {
-      return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#39;"
-      }[ch]));
-    }
-
     function closePeerConnection() {
+      clearAutoReconnectTimer();
+      stopStatsMonitor();
+      cameraVideoSender = null;
       if (pc) {
         try { pc.onicecandidate = null; pc.ontrack = null; pc.oniceconnectionstatechange = null; pc.close(); } catch (_) {}
         pc = null;
@@ -374,6 +494,7 @@
       isCameraModeActive = false;
       activeMonitorCamera = null;
       pairedCameraId = null;
+      reconnectAttempt = 0;
       clearAllListeners();
       stopHeartbeat();
       stopWakeLock();
@@ -392,6 +513,7 @@
       const remoteVideo = document.getElementById("remoteVideo");
       remoteVideo.srcObject = null;
       remoteVideo.muted = true;
+      document.getElementById("liveStats").textContent = "";
       document.getElementById("btnAudio").textContent = "Som: Mudo (Ouvir)";
       document.getElementById("btnTalk").textContent = "Falar: OFF";
       document.getElementById("liveCard").classList.add("hidden");
@@ -416,15 +538,66 @@
     }
 
     async function openLocalMedia(facingMode) {
+      const preset = getSelectedQuality();
       try {
         return await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          video: {
+            facingMode: { ideal: facingMode },
+            width: { ideal: preset.width },
+            height: { ideal: preset.height },
+            frameRate: { ideal: preset.frameRate, max: preset.frameRate }
+          },
           audio: true
         });
       } catch (_) {
         // Fallback for older devices/browsers that reject resolution/facingMode constraints
         return await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
       }
+    }
+
+    async function applyVideoQualityCap(sender) {
+      if (!sender || typeof sender.getParameters !== "function" || typeof sender.setParameters !== "function") return;
+      const preset = getSelectedQuality();
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings || params.encodings.length === 0) {
+          params.encodings = [{}];
+        }
+        params.encodings[0].maxBitrate = preset.maxBitrate;
+        params.encodings[0].maxFramerate = preset.frameRate;
+        await sender.setParameters(params);
+      } catch (_) {}
+    }
+
+    const qualitySelectEl = document.getElementById("qualitySelect");
+    if (qualitySelectEl) {
+      qualitySelectEl.addEventListener("change", async () => {
+        if (!isCameraModeActive) return;
+        try {
+          const newStream = await openLocalMedia(currentFacingMode);
+          const newVideoTrack = newStream.getVideoTracks()[0];
+          const newAudioTrack = newStream.getAudioTracks()[0];
+          if (pc) {
+            if (newVideoTrack) {
+              const vSender = pc.getSenders().find((s) => s.track && s.track.kind === "video") || cameraVideoSender;
+              if (vSender) {
+                await vSender.replaceTrack(newVideoTrack);
+                cameraVideoSender = vSender;
+                await applyVideoQualityCap(vSender);
+              }
+            }
+            if (newAudioTrack) {
+              const aSender = pc.getSenders().find((s) => s.track && s.track.kind === "audio");
+              if (aSender) await aSender.replaceTrack(newAudioTrack);
+            }
+          }
+          if (localStream) localStream.getTracks().forEach((t) => t.stop());
+          localStream = newStream;
+          document.getElementById("localVideo").srcObject = localStream;
+        } catch (err) {
+          document.getElementById("camStatus").textContent = "Não foi possível alterar a qualidade: " + err.message;
+        }
+      });
     }
 
     async function readBatteryLevel() {
@@ -445,12 +618,13 @@
           await setDoc(doc(db, "cameras", camUid), {
             online: true,
             batteryLevel,
+            pageVisible: !document.hidden,
             lastSeen: Date.now()
           }, { merge: true });
         } catch (_) {}
       };
       beat();
-      heartbeatTimer = setInterval(beat, 60_000);
+      heartbeatTimer = setInterval(beat, 20_000);
     }
 
     window.enterCameraMode = async () => {
@@ -459,6 +633,7 @@
       document.getElementById("screenCamera").classList.remove("hidden");
       document.getElementById("resumeCard").classList.add("hidden");
       document.getElementById("camStatus").textContent = "Verificando se esta câmera já foi pareada...";
+      setWakeLockStatus("");
       updateBadge("camIceBadge", "closed");
       document.getElementById("camIceBadge").textContent = "Aguardando";
 
@@ -483,6 +658,7 @@
     window.resumePairedCamera = async () => {
       try {
         const camUid = pairedCameraId || await ensureAuth();
+        pairedCameraId = camUid;
         document.getElementById("camStatus").textContent = "Abrindo câmera e microfone...";
         if (localStream) localStream.getTracks().forEach((t) => t.stop());
         localStream = await openLocalMedia(currentFacingMode);
@@ -495,7 +671,12 @@
 
         const newName = document.getElementById("camNameInput").value.trim();
         if (newName) {
-          await updateDoc(doc(db, "cameras", camUid), { name: newName, online: true, lastSeen: Date.now() }).catch(() => {});
+          await updateDoc(doc(db, "cameras", camUid), {
+            name: newName,
+            online: true,
+            pageVisible: !document.hidden,
+            lastSeen: Date.now()
+          }).catch(() => {});
         }
 
         document.getElementById("camStatus").textContent = "Câmera retomada! Aguardando Monitor conectar...";
@@ -533,6 +714,7 @@
           name,
           online: true,
           batteryLevel,
+          pageVisible: !document.hidden,
           lastSeen: Date.now()
         });
         await updateDoc(doc(db, "pairing_sessions", code), { claimedByCameraId: camUid });
@@ -559,8 +741,12 @@
         const newAudioTrack = newStream.getAudioTracks()[0];
 
         if (pc && newVideoTrack) {
-          const videoSender = pc.getSenders().find((s) => s.track && s.track.kind === "video");
-          if (videoSender) await videoSender.replaceTrack(newVideoTrack);
+          const videoSender = pc.getSenders().find((s) => s.track && s.track.kind === "video") || cameraVideoSender;
+          if (videoSender) {
+            await videoSender.replaceTrack(newVideoTrack);
+            cameraVideoSender = videoSender;
+            await applyVideoQualityCap(videoSender);
+          }
         }
         if (pc && newAudioTrack) {
           const audioSender = pc.getSenders().find((s) => s.track && s.track.kind === "audio");
@@ -601,11 +787,8 @@
         const pendingCandidates = [];
         let remoteDescSet = false;
 
-        if (localStream) {
-          localStream.getTracks().forEach((track) => currentPc.addTrack(track, localStream));
-        }
-
         currentPc.ontrack = (e) => {
+          if (pc !== currentPc) return;
           if (e.track.kind === "audio") {
             const speaker = document.getElementById("cameraSpeaker");
             speaker.srcObject = e.streams[0] || new MediaStream([e.track]);
@@ -618,6 +801,8 @@
           updateBadge("camIceBadge", currentPc.iceConnectionState);
           if (currentPc.iceConnectionState === "connected" || currentPc.iceConnectionState === "completed") {
             document.getElementById("camStatus").textContent = "Transmitindo ao vivo para o Monitor!";
+          } else if (currentPc.iceConnectionState === "disconnected") {
+            document.getElementById("camStatus").textContent = "Conexão oscilando — aguardando Monitor reconectar...";
           } else if (currentPc.iceConnectionState === "failed") {
             document.getElementById("camStatus").textContent = "Falha de rede P2P. Se estiver no 4G/5G, configure um servidor TURN.";
           }
@@ -646,12 +831,43 @@
         callUnsubs.push(candUnsub);
 
         try {
+          await ensureLocalStreamAlive();
+
+          // 1. Set remote offer FIRST (proper Unified Plan answerer order)
           await currentPc.setRemoteDescription({ type: "offer", sdp: data.offer });
+          if (pc !== currentPc) return;
           remoteDescSet = true;
+
+          // 2. Flush queued remote ICE candidates
           while (pendingCandidates.length > 0) {
             const queued = pendingCandidates.shift();
             await currentPc.addIceCandidate(new RTCIceCandidate(queued)).catch(() => {});
           }
+
+          // 3. Attach local tracks by matching existing transceivers
+          if (localStream) {
+            const transceivers = currentPc.getTransceivers();
+            for (const track of localStream.getTracks()) {
+              const match = transceivers.find((t) => t.receiver && t.receiver.track && t.receiver.track.kind === track.kind);
+              if (match) {
+                match.direction = track.kind === "video" ? "sendonly" : "sendrecv";
+                await match.sender.replaceTrack(track);
+                if (track.kind === "video") cameraVideoSender = match.sender;
+              } else {
+                const sender = currentPc.addTrack(track, localStream);
+                if (track.kind === "video") cameraVideoSender = sender;
+              }
+            }
+          }
+
+          // 4. Cap video bitrate/fps for stability on older phones
+          if (cameraVideoSender) {
+            await applyVideoQualityCap(cameraVideoSender);
+          }
+
+          if (pc !== currentPc) return;
+
+          // 5. Create and publish SDP answer
           const answer = await currentPc.createAnswer();
           await currentPc.setLocalDescription(answer);
           await setDoc(sessionDoc, { answer: answer.sdp, callId: thisCallId, updatedAt: Date.now() }, { merge: true });
@@ -664,6 +880,116 @@
     }
 
     // --- MONITOR MODE ---
+
+    function scheduleAutoReconnect(camId, camName, delayMs, reasonText) {
+      if (!activeMonitorCamera || activeMonitorCamera.id !== camId) return;
+      clearAutoReconnectTimer();
+
+      if (reconnectAttempt >= MAX_AUTO_RECONNECTS) {
+        updateBadge("iceBadge", "failed");
+        setLiveHint(
+          'Não foi possível manter a conexão após várias tentativas. Toque em "Reconectar" ou configure um servidor TURN gratuito na tela inicial se estiver no 4G/5G.',
+          true
+        );
+        return;
+      }
+
+      const nextNum = reconnectAttempt + 1;
+      setLiveHint(`${reasonText} — reconectando automaticamente (${nextNum}/${MAX_AUTO_RECONNECTS})...`, true);
+      autoReconnectTimer = setTimeout(() => {
+        autoReconnectTimer = null;
+        if (!activeMonitorCamera || activeMonitorCamera.id !== camId) return;
+        reconnectAttempt += 1;
+        window.watchCamera(camId, camName, true);
+      }, delayMs);
+    }
+
+    function formatNetworkType(pair, report) {
+      if (!pair || !report) return "—";
+      const localCand = pair.localCandidateId ? report.get(pair.localCandidateId) : null;
+      const remoteCand = pair.remoteCandidateId ? report.get(pair.remoteCandidateId) : null;
+      const localType = localCand?.candidateType || "";
+      const remoteType = remoteCand?.candidateType || "";
+      if (localType === "relay" || remoteType === "relay") return "TURN";
+      if (localType === "srflx" || remoteType === "srflx" || localType === "prflx" || remoteType === "prflx") {
+        return "Internet P2P";
+      }
+      if (localType === "host" || remoteType === "host") return "Wi-Fi local";
+      return "—";
+    }
+
+    function startStatsMonitor(currentPc, camId, camName) {
+      stopStatsMonitor();
+      const statsEl = document.getElementById("liveStats");
+      if (statsEl) statsEl.textContent = "";
+
+      let prevBytes = null;
+      let prevFrames = null;
+      let prevTime = null;
+      let stallIntervals = 0;
+
+      statsTimer = setInterval(async () => {
+        if (pc !== currentPc) {
+          stopStatsMonitor();
+          return;
+        }
+        try {
+          const report = await currentPc.getStats();
+          let videoInbound = null;
+          let nominatedPair = null;
+          let succeededPair = null;
+          let selectedPairId = null;
+
+          report.forEach((stat) => {
+            if (stat.type === "inbound-rtp" && stat.kind === "video") {
+              videoInbound = stat;
+            } else if (stat.type === "transport" && stat.selectedCandidatePairId) {
+              selectedPairId = stat.selectedCandidatePairId;
+            } else if (stat.type === "candidate-pair") {
+              if (stat.nominated && stat.state === "succeeded") nominatedPair = stat;
+              else if (!succeededPair && stat.state === "succeeded") succeededPair = stat;
+            }
+          });
+
+          const activePair = (selectedPairId && report.get(selectedPairId)) || nominatedPair || succeededPair;
+          const netLabel = formatNetworkType(activePair, report);
+          const now = Date.now();
+          const bytes = videoInbound?.bytesReceived ?? 0;
+          const frames = videoInbound?.framesDecoded ?? 0;
+
+          if (prevBytes !== null && prevTime !== null) {
+            const elapsedSec = Math.max(0.5, (now - prevTime) / 1000);
+            const deltaBytes = Math.max(0, bytes - prevBytes);
+            const deltaFrames = Math.max(0, frames - prevFrames);
+            const kbps = Math.round((deltaBytes * 8) / elapsedSec / 1000);
+            const fps = Math.round(deltaFrames / elapsedSec);
+
+            if (statsEl) {
+              statsEl.textContent = `Rede: ${netLabel} • ${kbps} kbps • ${fps} fps`;
+            }
+
+            const iceConnected = currentPc.iceConnectionState === "connected" || currentPc.iceConnectionState === "completed";
+            if (iceConnected && deltaBytes === 0) {
+              stallIntervals += 1;
+              if (stallIntervals >= 3) {
+                stallIntervals = 0;
+                if (!autoReconnectTimer) {
+                  scheduleAutoReconnect(camId, camName, 1000, "Vídeo parou de receber dados");
+                }
+              }
+            } else {
+              stallIntervals = 0;
+            }
+          } else if (statsEl) {
+            statsEl.textContent = `Rede: ${netLabel} • medindo...`;
+          }
+
+          prevBytes = bytes;
+          prevFrames = frames;
+          prevTime = now;
+        } catch (_) {}
+      }, 3000);
+    }
 
     window.enterMonitorMode = async () => {
       clearAllListeners();
@@ -678,6 +1004,7 @@
         const q = query(collection(db, "cameras"), where("ownerUid", "==", uid));
         monitorRosterUnsub = onSnapshot(q, (snap) => {
           const listEl = document.getElementById("camerasList");
+          latestCamerasMap = new Map();
           if (snap.empty) {
             listEl.innerHTML = "Nenhuma câmera pareada ainda.";
             return;
@@ -687,8 +1014,11 @@
             const cam = d.data();
             const camId = cam.id || d.id;
             const camName = cam.name || "Câmera";
+            latestCamerasMap.set(camId, cam);
+
             const battery = typeof cam.batteryLevel === "number" ? ` • Bateria ${cam.batteryLevel}%` : "";
             const isRecent = cam.online && (!cam.lastSeen || (Date.now() - cam.lastSeen) < 3 * 60 * 1000);
+            const screenNote = cam.pageVisible === false ? " • Tela apagada / 2º plano" : "";
 
             const item = document.createElement("div");
             item.className = "row cam-item";
@@ -699,18 +1029,28 @@
             const br = document.createElement("br");
             const meta = document.createElement("span");
             meta.style.fontSize = "0.8rem";
-            meta.style.color = "var(--muted)";
-            meta.textContent = (isRecent ? "Online" : "Offline") + battery;
+            meta.style.color = cam.pageVisible === false ? "#fcd34d" : "var(--muted)";
+            meta.textContent = (isRecent ? "Online" : "Offline") + battery + screenNote;
             info.append(strong, br, meta);
 
             const btn = document.createElement("button");
             btn.className = "small";
             btn.textContent = "Assistir";
-            btn.addEventListener("click", () => window.watchCamera(camId, camName));
+            btn.addEventListener("click", () => window.watchCamera(camId, camName, false));
 
             item.append(info, btn);
             listEl.appendChild(item);
           });
+
+          // If the actively watched camera just went backgrounded/foregrounded, update hint
+          if (activeMonitorCamera && latestCamerasMap.has(activeMonitorCamera.id)) {
+            const camData = latestCamerasMap.get(activeMonitorCamera.id);
+            if (camData.pageVisible === false) {
+              setLiveHint(CAMERA_HIDDEN_WARN, true);
+            } else if (!autoReconnectTimer && pc && (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed")) {
+              setLiveHint(DEFAULT_LIVE_HINT, false);
+            }
+          }
         });
       } catch (err) {
         document.getElementById("monStatus").textContent = "Erro ao conectar no Firebase: " + err.message;
@@ -737,7 +1077,10 @@
       }
     };
 
-    window.watchCamera = async (camId, camName) => {
+    window.watchCamera = async (camId, camName, isAutoRetry = false) => {
+      if (!isAutoRetry) {
+        reconnectAttempt = 0;
+      }
       activeMonitorCamera = { id: camId, name: camName };
       clearCallListeners();
       closePeerConnection();
@@ -750,14 +1093,15 @@
 
       document.getElementById("liveCard").classList.remove("hidden");
       document.getElementById("liveTitle").textContent = "Ao vivo: " + camName;
-      document.getElementById("liveHint").textContent = 'O vídeo inicia mudo para evitar bloqueio automático do navegador. Toque em "Som: Mudo (Ouvir)" para ativar o áudio da câmera.';
+      document.getElementById("liveStats").textContent = "";
+      refreshLiveHintForActiveCamera(DEFAULT_LIVE_HINT);
       updateBadge("iceBadge", "checking");
 
       const remoteVideo = document.getElementById("remoteVideo");
       remoteVideo.muted = true;
       document.getElementById("btnAudio").textContent = "Som: Mudo (Ouvir)";
       const remoteStream = new MediaStream();
-      remoteVideo.srcObject = remoteStream;
+      remoteVideo.srcObject = null;
 
       const currentPc = new RTCPeerConnection(buildIceConfig());
       pc = currentPc;
@@ -768,25 +1112,41 @@
       currentPc.ontrack = (e) => {
         if (pc !== currentPc) return;
         if (e.streams && e.streams[0]) {
-          e.streams[0].getTracks().forEach((t) => {
-            if (!remoteStream.getTracks().some((ex) => ex.id === t.id)) {
-              remoteStream.addTrack(t);
-            }
-          });
-        } else if (!remoteStream.getTracks().some((ex) => ex.id === e.track.id)) {
-          remoteStream.addTrack(e.track);
+          if (remoteVideo.srcObject !== e.streams[0]) {
+            remoteVideo.srcObject = e.streams[0];
+          }
+        } else {
+          if (!remoteStream.getTracks().some((ex) => ex.id === e.track.id)) {
+            remoteStream.addTrack(e.track);
+          }
+          if (remoteVideo.srcObject !== remoteStream) {
+            remoteVideo.srcObject = remoteStream;
+          }
         }
+        e.track.onunmute = () => {
+          remoteVideo.play().catch(() => {});
+        };
         remoteVideo.play().catch(() => {});
       };
 
       currentPc.oniceconnectionstatechange = () => {
         if (pc !== currentPc) return;
-        updateBadge("iceBadge", currentPc.iceConnectionState);
-        if (currentPc.iceConnectionState === "failed") {
-          document.getElementById("liveHint").textContent =
-            'Falha de conexão P2P. Toque em "Reconectar" ou configure um servidor TURN gratuito na tela inicial se estiver no 4G/5G.';
+        const state = currentPc.iceConnectionState;
+        updateBadge("iceBadge", state);
+
+        if (state === "connected" || state === "completed") {
+          clearAutoReconnectTimer();
+          reconnectAttempt = 0;
+          refreshLiveHintForActiveCamera(DEFAULT_LIVE_HINT);
+        } else if (state === "disconnected") {
+          const delay = DISCONNECT_BACKOFF_MS[Math.min(reconnectAttempt, DISCONNECT_BACKOFF_MS.length - 1)];
+          scheduleAutoReconnect(camId, camName, delay, "Conexão interrompida");
+        } else if (state === "failed") {
+          scheduleAutoReconnect(camId, camName, FAILED_RETRY_MS, "Falha de rede P2P");
         }
       };
+
+      startStatsMonitor(currentPc, camId, camName);
 
       const monCandCol = collection(db, "cameras", camId, "webrtc", callId, "monitor_candidates");
       const camCandCol = collection(db, "cameras", camId, "webrtc", callId, "camera_candidates");
@@ -839,13 +1199,13 @@
         callUnsubs.push(camCandUnsub);
       } catch (err) {
         updateBadge("iceBadge", "failed");
-        document.getElementById("liveHint").textContent = "Erro ao iniciar chamada: " + err.message;
+        setLiveHint("Erro ao iniciar chamada: " + err.message, true);
       }
     };
 
     window.reconnectActiveCamera = () => {
       if (activeMonitorCamera) {
-        window.watchCamera(activeMonitorCamera.id, activeMonitorCamera.name);
+        window.watchCamera(activeMonitorCamera.id, activeMonitorCamera.name, false);
       }
     };
 
