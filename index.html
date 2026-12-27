@@ -23,6 +23,7 @@
     body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; }
     .container { max-width: 540px; margin: 0 auto; padding: 20px; width: 100%; }
     h1 { margin: 0 0 6px; font-size: 1.5rem; }
+    .ver-tag { font-size: 0.75rem; color: var(--muted); font-weight: 500; margin-left: 6px; }
     p.sub { margin: 0 0 18px; color: var(--muted); font-size: 0.92rem; line-height: 1.4; }
     .card { background: var(--card); border-radius: 14px; padding: 16px; margin-bottom: 14px; border: 1px solid rgba(148,163,184,0.1); }
     button {
@@ -55,6 +56,12 @@
     .hint { font-size: 0.8rem; color: var(--muted); line-height: 1.4; margin-top: 8px; }
     .hint.warn-text { color: #fcd34d; }
     .stats-line { font-size: 0.8rem; color: #cbd5e1; margin-top: 8px; font-variant-numeric: tabular-nums; }
+    .diag-box {
+      margin-top: 8px; padding: 8px 10px; border-radius: 8px;
+      background: #0b1120; border: 1px solid #1e293b; color: #94a3b8;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.72rem; line-height: 1.45; white-space: pre-wrap; word-break: break-word;
+    }
     .cam-item { padding: 10px 0; border-bottom: 1px solid var(--border); }
     .cam-item:last-child { border-bottom: none; padding-bottom: 0; }
     details summary { cursor: pointer; font-weight: 600; font-size: 0.92rem; color: var(--muted); user-select: none; }
@@ -73,8 +80,8 @@
 
   <!-- HOME -->
   <div id="screenHome" class="container">
-    <h1>SentinelaCam</h1>
-    <p class="sub">Câmera de segurança gratuita no navegador (WebRTC P2P + Firebase)</p>
+    <h1>SentinelaCam<span class="ver-tag">v1.3</span></h1>
+    <p class="sub">Câmera de segurança gratuita no navegador (WebRTC P2P + Firebase) • v1.3</p>
     <div class="card">
       <button onclick="enterCameraMode()">Modo Câmera (Celular Antigo)</button>
       <button class="secondary" onclick="enterMonitorMode()">Modo Monitor (Assistir Câmeras)</button>
@@ -85,15 +92,15 @@
 
     <div class="card">
       <details>
-        <summary>Servidor TURN opcional (redes 4G/5G restritas)</summary>
+        <summary>Servidor TURN opcional (redes 4G/5G ou Wi-Fi restritos)</summary>
         <p class="hint" style="margin-top:0;">
-          Na maioria dos Wi-Fi a conexão direta funciona sem TURN. Preencha apenas se o vídeo ficar em "Falha de rede" no 4G/5G. Os dados ficam salvos só neste aparelho.
+          Na maioria dos Wi-Fi a conexão direta funciona sem TURN. Você pode informar uma URL TURN manual (ex: <code>turn:global.relay.metered.ca:80</code>) ou a URL <code>https://</code> da API gratuita do Metered Open Relay (deixe usuário/senha em branco). O TURN salvo no Monitor é enviado automaticamente para a Câmera.
         </p>
-        <label for="turnUrlInput">URL TURN (ex: turn:global.relay.metered.ca:80)</label>
-        <input id="turnUrlInput" placeholder="turn:seu-servidor:3478" />
-        <label for="turnUserInput">Usuário TURN</label>
+        <label for="turnUrlInput">URL TURN ou URL API Metered (https://...)</label>
+        <input id="turnUrlInput" placeholder="turn:seu-servidor:3478 ou https://...metered.live/api/..." />
+        <label for="turnUserInput">Usuário TURN (opcional se usar URL https://)</label>
         <input id="turnUserInput" placeholder="seu-usuario" />
-        <label for="turnCredInput">Credencial / Senha TURN</label>
+        <label for="turnCredInput">Credencial / Senha TURN (opcional se usar URL https://)</label>
         <input id="turnCredInput" type="password" placeholder="sua-senha" />
         <div class="btn-group">
           <button class="small" onclick="saveTurnConfig()">Salvar TURN</button>
@@ -107,7 +114,7 @@
   <!-- CAMERA MODE -->
   <div id="screenCamera" class="container hidden">
     <div class="row">
-      <h1>Modo Câmera</h1>
+      <h1>Modo Câmera<span class="ver-tag">v1.3</span></h1>
       <button class="secondary small" onclick="goHome()">Voltar</button>
     </div>
     <p id="camStatus" class="sub">Verificando status da câmera...</p>
@@ -139,6 +146,7 @@
         <span id="camIceBadge" class="badge off">Aguardando</span>
       </div>
       <div id="wakeLockStatus" class="hint"></div>
+      <div id="camDiag" class="diag-box">Sinal: aguardando oferta</div>
     </div>
 
     <div class="card">
@@ -155,7 +163,7 @@
   <!-- MONITOR MODE -->
   <div id="screenMonitor" class="container hidden">
     <div class="row">
-      <h1>Modo Monitor</h1>
+      <h1>Modo Monitor<span class="ver-tag">v1.3</span></h1>
       <button class="secondary small" onclick="goHome()">Voltar</button>
     </div>
     <p id="monStatus" class="sub">Conectando ao Firebase...</p>
@@ -175,9 +183,11 @@
       </div>
       <video id="remoteVideo" autoplay playsinline muted></video>
       <div id="liveStats" class="stats-line"></div>
+      <div id="liveDiag" class="diag-box">Sinal: aguardando</div>
       <div class="btn-group">
         <button id="btnAudio" class="secondary small" onclick="toggleRemoteAudio()">Som: Mudo (Ouvir)</button>
         <button id="btnTalk" class="secondary small" onclick="toggleTalkBack()">Falar: OFF</button>
+        <button id="btnUnlockLan" class="secondary small" onclick="unlockLocalNetwork()">Otimizar Wi-Fi local</button>
         <button id="btnReconnect" class="secondary small" onclick="reconnectActiveCamera()">Reconectar</button>
       </div>
       <p id="liveHint" class="hint">O vídeo inicia mudo para evitar bloqueio automático do navegador. Toque em "Som: Mudo (Ouvir)" para ativar o áudio da câmera.</p>
@@ -216,6 +226,7 @@
     const MAX_AUTO_RECONNECTS = 5;
     const DISCONNECT_BACKOFF_MS = [4000, 6000, 10000, 10000, 10000];
     const FAILED_RETRY_MS = 3000;
+    const CHECKING_TIMEOUT_MS = 15000;
 
     const QUALITY_PRESETS = {
       low: { width: 640, height: 360, frameRate: 12, maxBitrate: 250_000 },
@@ -228,24 +239,62 @@
       return QUALITY_PRESETS[el ? el.value : "med"] || QUALITY_PRESETS.med;
     }
 
-    function buildIceConfig() {
-      // Keep 2 fast public STUN servers to avoid Chrome >2 STUN discovery slowdown
+    function sanitizeIceServerList(list) {
+      if (!Array.isArray(list)) return [];
+      const out = [];
+      for (const item of list) {
+        if (!item || !item.urls) continue;
+        const entry = { urls: item.urls };
+        if (item.username) entry.username = String(item.username);
+        if (item.credential) entry.credential = String(item.credential);
+        out.push(entry);
+      }
+      return out;
+    }
+
+    async function resolveCustomTurnServers() {
+      try {
+        const raw = localStorage.getItem(TURN_STORAGE_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        const url = (parsed && parsed.url ? String(parsed.url) : "").trim();
+        if (!url) return [];
+
+        // Support Metered Open Relay / REST API URL returning JSON iceServers
+        if (url.startsWith("https://")) {
+          const controller = typeof AbortController === "function" ? new AbortController() : null;
+          const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+          try {
+            const resp = await fetch(url, controller ? { signal: controller.signal } : undefined);
+            if (!resp.ok) return [];
+            const data = await resp.json();
+            const servers = Array.isArray(data) ? data : (Array.isArray(data?.iceServers) ? data.iceServers : []);
+            return sanitizeIceServerList(servers);
+          } catch (_) {
+            return [];
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }
+
+        const entry = { urls: url };
+        if (parsed.username) entry.username = parsed.username;
+        if (parsed.credential) entry.credential = parsed.credential;
+        return [entry];
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function buildIceConfig(extraTurnServers = []) {
       const iceServers = [
         { urls: "stun:stun.l.google.com:19302" },
         { urls: "stun:stun.cloudflare.com:3478" }
       ];
-      try {
-        const raw = localStorage.getItem(TURN_STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && parsed.url) {
-            const entry = { urls: parsed.url };
-            if (parsed.username) entry.username = parsed.username;
-            if (parsed.credential) entry.credential = parsed.credential;
-            iceServers.push(entry);
-          }
-        }
-      } catch (_) {}
+      const sanitized = sanitizeIceServerList(extraTurnServers);
+      for (const entry of sanitized) {
+        iceServers.push(entry);
+      }
       return { iceServers };
     }
 
@@ -266,11 +315,11 @@
       const credential = document.getElementById("turnCredInput").value;
       const msg = document.getElementById("turnSaveMsg");
       if (!url) {
-        msg.textContent = "Informe uma URL TURN ou toque em Limpar.";
+        msg.textContent = "Informe uma URL TURN ou URL https:// da API, ou toque em Limpar.";
         return;
       }
       localStorage.setItem(TURN_STORAGE_KEY, JSON.stringify({ url, username, credential }));
-      msg.textContent = "Servidor TURN salvo neste aparelho.";
+      msg.textContent = "Servidor TURN salvo neste aparelho (será compartilhado com a Câmera).";
     };
 
     window.clearTurnConfig = () => {
@@ -282,6 +331,68 @@
     };
 
     loadTurnFields();
+
+    // Candidate classification & diagnostics tracker
+    function classifyCandidate(sdpStr) {
+      if (!sdpStr || typeof sdpStr !== "string") return null;
+      const lower = sdpStr.toLowerCase();
+      if (lower.includes("typ host")) {
+        return lower.includes(".local") ? "mdns" : "host";
+      }
+      if (lower.includes("typ srflx") || lower.includes("typ prflx")) {
+        return "srflx";
+      }
+      if (lower.includes("typ relay")) {
+        return "relay";
+      }
+      return null;
+    }
+
+    function createDiagTracker(elId) {
+      const state = {
+        step: "aguardando",
+        ice: "new",
+        dtls: "new",
+        local: { host: 0, mdns: 0, srflx: 0, relay: 0 },
+        remote: { host: 0, mdns: 0, srflx: 0, relay: 0 },
+        error: ""
+      };
+
+      function render() {
+        const el = document.getElementById(elId);
+        if (!el) return;
+        const l = state.local;
+        const r = state.remote;
+        const lines = [
+          `Sinal: ${state.step} | ICE: ${state.ice} | DTLS: ${state.dtls}`,
+          `Cand L: ${l.host}/${l.mdns}/${l.srflx}/${l.relay} | R: ${r.host}/${r.mdns}/${r.srflx}/${r.relay} (h/m/s/r)`
+        ];
+        if (state.error) {
+          lines.push(`Erro: ${state.error}`);
+        }
+        el.textContent = lines.join("\n");
+      }
+
+      render();
+
+      return {
+        setStep(step) { state.step = step; render(); },
+        setIce(ice) { state.ice = ice || "—"; render(); },
+        setDtls(dtls) { state.dtls = dtls || "—"; render(); },
+        addLocal(sdpStr) {
+          const kind = classifyCandidate(sdpStr);
+          if (kind) { state.local[kind] += 1; render(); }
+        },
+        addRemote(sdpStr) {
+          const kind = classifyCandidate(sdpStr);
+          if (kind) { state.remote[kind] += 1; render(); }
+        },
+        setError(err) {
+          const msg = err ? String(err.message || err).slice(0, 140) : "";
+          if (msg) { state.error = msg; render(); }
+        }
+      };
+    }
 
     // Runtime state
     let pc = null;
@@ -297,9 +408,11 @@
     let activeMonitorCamera = null;
     let pairedCameraId = null;
     let cameraVideoSender = null;
+    let lanUnlocked = false;
 
-    // Auto-reconnect & stats state (Monitor)
+    // Auto-reconnect, checking timeout & stats state (Monitor)
     let autoReconnectTimer = null;
+    let checkingTimeout = null;
     let reconnectAttempt = 0;
     let statsTimer = null;
     let latestCamerasMap = new Map();
@@ -315,6 +428,13 @@
       }
     }
 
+    function clearCheckingTimeout() {
+      if (checkingTimeout) {
+        clearTimeout(checkingTimeout);
+        checkingTimeout = null;
+      }
+    }
+
     function stopStatsMonitor() {
       if (statsTimer) {
         clearInterval(statsTimer);
@@ -324,6 +444,7 @@
 
     function clearCallListeners() {
       clearAutoReconnectTimer();
+      clearCheckingTimeout();
       stopStatsMonitor();
       callUnsubs.forEach((fn) => {
         try { fn(); } catch (_) {}
@@ -481,10 +602,17 @@
 
     function closePeerConnection() {
       clearAutoReconnectTimer();
+      clearCheckingTimeout();
       stopStatsMonitor();
       cameraVideoSender = null;
       if (pc) {
-        try { pc.onicecandidate = null; pc.ontrack = null; pc.oniceconnectionstatechange = null; pc.close(); } catch (_) {}
+        try {
+          pc.onicecandidate = null;
+          pc.ontrack = null;
+          pc.oniceconnectionstatechange = null;
+          pc.onconnectionstatechange = null;
+          pc.close();
+        } catch (_) {}
         pc = null;
       }
       audioTransceiver = null;
@@ -514,6 +642,8 @@
       remoteVideo.srcObject = null;
       remoteVideo.muted = true;
       document.getElementById("liveStats").textContent = "";
+      document.getElementById("liveDiag").textContent = "Sinal: aguardando";
+      document.getElementById("camDiag").textContent = "Sinal: aguardando oferta";
       document.getElementById("btnAudio").textContent = "Som: Mudo (Ouvir)";
       document.getElementById("btnTalk").textContent = "Falar: OFF";
       document.getElementById("liveCard").classList.add("hidden");
@@ -540,12 +670,13 @@
     async function openLocalMedia(facingMode) {
       const preset = getSelectedQuality();
       try {
+        // Use ideal frameRate only (no hard max) so Android Camera2 pipelines do not stall
         return await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: facingMode },
             width: { ideal: preset.width },
             height: { ideal: preset.height },
-            frameRate: { ideal: preset.frameRate, max: preset.frameRate }
+            frameRate: { ideal: preset.frameRate }
           },
           audio: true
         });
@@ -563,8 +694,8 @@
         if (!params.encodings || params.encodings.length === 0) {
           params.encodings = [{}];
         }
+        // Only cap maxBitrate (avoid maxFramerate which stalls some Android Chrome encoders)
         params.encodings[0].maxBitrate = preset.maxBitrate;
-        params.encodings[0].maxFramerate = preset.frameRate;
         await sender.setParameters(params);
       } catch (_) {}
     }
@@ -633,6 +764,7 @@
       document.getElementById("screenCamera").classList.remove("hidden");
       document.getElementById("resumeCard").classList.add("hidden");
       document.getElementById("camStatus").textContent = "Verificando se esta câmera já foi pareada...";
+      document.getElementById("camDiag").textContent = "Sinal: aguardando oferta";
       setWakeLockStatus("");
       updateBadge("camIceBadge", "closed");
       document.getElementById("camIceBadge").textContent = "Aguardando";
@@ -769,10 +901,19 @@
       const sessionUnsub = onSnapshot(sessionDoc, async (snap) => {
         const data = snap.data();
         if (!data || !data.offer || !data.callId || data.callId === activeCallId) return;
+
+        // Ignore stale offers that were already answered by a previous session
+        if (data.answer) {
+          activeCallId = data.callId;
+          return;
+        }
+
         activeCallId = data.callId;
         const thisCallId = data.callId;
 
         closePeerConnection();
+        const diag = createDiagTracker("camDiag");
+        diag.setStep("Oferta recebida");
         updateBadge("camIceBadge", "checking");
         document.getElementById("camStatus").textContent = "Conectando com o Monitor...";
 
@@ -782,7 +923,14 @@
           try { fn(); } catch (_) {}
         }
 
-        const currentPc = new RTCPeerConnection(buildIceConfig());
+        // Merge TURN servers forwarded by the Monitor (if any), else check local config
+        let turnServers = sanitizeIceServerList(data.turnIceServers);
+        if (turnServers.length === 0) {
+          turnServers = await resolveCustomTurnServers();
+        }
+        if (activeCallId !== thisCallId || !isCameraModeActive) return;
+
+        const currentPc = new RTCPeerConnection(buildIceConfig(turnServers));
         pc = currentPc;
         const pendingCandidates = [];
         let remoteDescSet = false;
@@ -798,14 +946,20 @@
 
         currentPc.oniceconnectionstatechange = () => {
           if (pc !== currentPc) return;
+          diag.setIce(currentPc.iceConnectionState);
           updateBadge("camIceBadge", currentPc.iceConnectionState);
           if (currentPc.iceConnectionState === "connected" || currentPc.iceConnectionState === "completed") {
             document.getElementById("camStatus").textContent = "Transmitindo ao vivo para o Monitor!";
           } else if (currentPc.iceConnectionState === "disconnected") {
             document.getElementById("camStatus").textContent = "Conexão oscilando — aguardando Monitor reconectar...";
           } else if (currentPc.iceConnectionState === "failed") {
-            document.getElementById("camStatus").textContent = "Falha de rede P2P. Se estiver no 4G/5G, configure um servidor TURN.";
+            document.getElementById("camStatus").textContent = "Falha de rede P2P. Se estiver no 4G/5G ou Wi-Fi bloqueado, configure um servidor TURN.";
           }
+        };
+
+        currentPc.onconnectionstatechange = () => {
+          if (pc !== currentPc) return;
+          diag.setDtls(currentPc.connectionState);
         };
 
         const camCandCol = collection(db, "cameras", camUid, "webrtc", thisCallId, "camera_candidates");
@@ -813,27 +967,41 @@
 
         currentPc.onicecandidate = async (e) => {
           if (e.candidate && pc === currentPc && activeCallId === thisCallId) {
-            await addDoc(camCandCol, e.candidate.toJSON()).catch(() => {});
+            diag.addLocal(e.candidate.candidate);
+            try {
+              await addDoc(camCandCol, e.candidate.toJSON());
+            } catch (err) {
+              diag.setError("addDoc camCand: " + (err.message || err));
+            }
           }
         };
 
-        const candUnsub = onSnapshot(monCandCol, (cSnap) => {
-          cSnap.docChanges().forEach((chg) => {
-            if (chg.type !== "added" || pc !== currentPc) return;
-            const candData = chg.doc.data();
-            if (remoteDescSet) {
-              currentPc.addIceCandidate(new RTCIceCandidate(candData)).catch(() => {});
-            } else {
-              pendingCandidates.push(candData);
-            }
-          });
-        });
+        const candUnsub = onSnapshot(
+          monCandCol,
+          (cSnap) => {
+            cSnap.docChanges().forEach((chg) => {
+              if (chg.type !== "added" || pc !== currentPc) return;
+              const candData = chg.doc.data();
+              diag.addRemote(candData?.candidate || "");
+              if (remoteDescSet) {
+                currentPc.addIceCandidate(new RTCIceCandidate(candData)).catch((err) => {
+                  diag.setError("addIce: " + (err.message || err));
+                });
+              } else {
+                pendingCandidates.push(candData);
+              }
+            });
+          },
+          (err) => {
+            diag.setError("onSnap monCand: " + (err.message || err));
+          }
+        );
         callUnsubs.push(candUnsub);
 
         try {
           await ensureLocalStreamAlive();
 
-          // 1. Set remote offer FIRST (proper Unified Plan answerer order)
+          // 1. Set remote offer FIRST
           await currentPc.setRemoteDescription({ type: "offer", sdp: data.offer });
           if (pc !== currentPc) return;
           remoteDescSet = true;
@@ -841,39 +1009,38 @@
           // 2. Flush queued remote ICE candidates
           while (pendingCandidates.length > 0) {
             const queued = pendingCandidates.shift();
-            await currentPc.addIceCandidate(new RTCIceCandidate(queued)).catch(() => {});
+            await currentPc.addIceCandidate(new RTCIceCandidate(queued)).catch((err) => {
+              diag.setError("addIce queue: " + (err.message || err));
+            });
           }
 
-          // 3. Attach local tracks by matching existing transceivers
+          // 3. Attach local tracks with standard addTrack (verified clean 2 m-lines + stream on Chrome)
           if (localStream) {
-            const transceivers = currentPc.getTransceivers();
-            for (const track of localStream.getTracks()) {
-              const match = transceivers.find((t) => t.receiver && t.receiver.track && t.receiver.track.kind === track.kind);
-              if (match) {
-                match.direction = track.kind === "video" ? "sendonly" : "sendrecv";
-                await match.sender.replaceTrack(track);
-                if (track.kind === "video") cameraVideoSender = match.sender;
-              } else {
-                const sender = currentPc.addTrack(track, localStream);
-                if (track.kind === "video") cameraVideoSender = sender;
-              }
-            }
-          }
-
-          // 4. Cap video bitrate/fps for stability on older phones
-          if (cameraVideoSender) {
-            await applyVideoQualityCap(cameraVideoSender);
+            localStream.getTracks().forEach((track) => {
+              const sender = currentPc.addTrack(track, localStream);
+              if (track.kind === "video") cameraVideoSender = sender;
+            });
           }
 
           if (pc !== currentPc) return;
 
-          // 5. Create and publish SDP answer
+          // 4. Create and publish SDP answer
           const answer = await currentPc.createAnswer();
           await currentPc.setLocalDescription(answer);
           await setDoc(sessionDoc, { answer: answer.sdp, callId: thisCallId, updatedAt: Date.now() }, { merge: true });
+          diag.setStep("Resposta enviada");
+
+          // 5. Apply bitrate cap AFTER setLocalDescription(answer)
+          if (cameraVideoSender) {
+            await applyVideoQualityCap(cameraVideoSender);
+          }
         } catch (err) {
+          diag.setError(err);
           document.getElementById("camStatus").textContent = "Erro na sinalização WebRTC: " + err.message;
         }
+      }, (err) => {
+        const diagEl = document.getElementById("camDiag");
+        if (diagEl) diagEl.textContent = "Erro Firestore oferta: " + (err.message || err);
       });
 
       callUnsubs.push(sessionUnsub);
@@ -888,7 +1055,7 @@
       if (reconnectAttempt >= MAX_AUTO_RECONNECTS) {
         updateBadge("iceBadge", "failed");
         setLiveHint(
-          'Não foi possível manter a conexão após várias tentativas. Toque em "Reconectar" ou configure um servidor TURN gratuito na tela inicial se estiver no 4G/5G.',
+          'Não foi possível conectar após várias tentativas. Tente "Otimizar Wi-Fi local", "Reconectar" ou configure um servidor TURN gratuito na tela inicial.',
           true
         );
         return;
@@ -1042,7 +1209,6 @@
             listEl.appendChild(item);
           });
 
-          // If the actively watched camera just went backgrounded/foregrounded, update hint
           if (activeMonitorCamera && latestCamerasMap.has(activeMonitorCamera.id)) {
             const camData = latestCamerasMap.get(activeMonitorCamera.id);
             if (camData.pageVisible === false) {
@@ -1051,6 +1217,8 @@
               setLiveHint(DEFAULT_LIVE_HINT, false);
             }
           }
+        }, (err) => {
+          document.getElementById("monStatus").textContent = "Erro Firestore câmeras: " + (err.message || err);
         });
       } catch (err) {
         document.getElementById("monStatus").textContent = "Erro ao conectar no Firebase: " + err.message;
@@ -1077,6 +1245,21 @@
       }
     };
 
+    window.unlockLocalNetwork = async () => {
+      const btn = document.getElementById("btnUnlockLan");
+      try {
+        const tmpStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        tmpStream.getTracks().forEach((t) => t.stop());
+        lanUnlocked = true;
+        if (btn) btn.textContent = "Wi-Fi local otimizado ✓";
+        if (activeMonitorCamera) {
+          window.watchCamera(activeMonitorCamera.id, activeMonitorCamera.name, false);
+        }
+      } catch (err) {
+        setLiveHint("Não foi possível liberar o IP local (permissão de microfone negada): " + (err.message || err), true);
+      }
+    };
+
     window.watchCamera = async (camId, camName, isAutoRetry = false) => {
       if (!isAutoRetry) {
         reconnectAttempt = 0;
@@ -1097,17 +1280,24 @@
       refreshLiveHintForActiveCamera(DEFAULT_LIVE_HINT);
       updateBadge("iceBadge", "checking");
 
+      const diag = createDiagTracker("liveDiag");
+      diag.setStep("Iniciando...");
+
       const remoteVideo = document.getElementById("remoteVideo");
       remoteVideo.muted = true;
       document.getElementById("btnAudio").textContent = "Som: Mudo (Ouvir)";
       const remoteStream = new MediaStream();
       remoteVideo.srcObject = null;
 
-      const currentPc = new RTCPeerConnection(buildIceConfig());
+      const customTurn = await resolveCustomTurnServers();
+      if (!activeMonitorCamera || activeMonitorCamera.id !== camId) return;
+
+      const currentPc = new RTCPeerConnection(buildIceConfig(customTurn));
       pc = currentPc;
       const callId = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const pendingCandidates = [];
       let remoteDescSet = false;
+      let answerReceived = false;
 
       currentPc.ontrack = (e) => {
         if (pc !== currentPc) return;
@@ -1132,19 +1322,41 @@
       currentPc.oniceconnectionstatechange = () => {
         if (pc !== currentPc) return;
         const state = currentPc.iceConnectionState;
+        diag.setIce(state);
         updateBadge("iceBadge", state);
 
         if (state === "connected" || state === "completed") {
+          clearCheckingTimeout();
           clearAutoReconnectTimer();
           reconnectAttempt = 0;
           refreshLiveHintForActiveCamera(DEFAULT_LIVE_HINT);
         } else if (state === "disconnected") {
+          clearCheckingTimeout();
           const delay = DISCONNECT_BACKOFF_MS[Math.min(reconnectAttempt, DISCONNECT_BACKOFF_MS.length - 1)];
           scheduleAutoReconnect(camId, camName, delay, "Conexão interrompida");
         } else if (state === "failed") {
+          clearCheckingTimeout();
           scheduleAutoReconnect(camId, camName, FAILED_RETRY_MS, "Falha de rede P2P");
         }
       };
+
+      currentPc.onconnectionstatechange = () => {
+        if (pc !== currentPc) return;
+        diag.setDtls(currentPc.connectionState);
+      };
+
+      checkingTimeout = setTimeout(() => {
+        checkingTimeout = null;
+        if (pc !== currentPc) return;
+        const state = currentPc.iceConnectionState;
+        if (state === "new" || state === "checking") {
+          const tip = !lanUnlocked ? ' Tente tocar em "Otimizar Wi-Fi local".' : "";
+          const reason = answerReceived
+            ? `Resposta chegou, mas o roteador/Wi-Fi está bloqueando P2P.${tip}`
+            : `Câmera ainda não respondeu à oferta.${tip}`;
+          scheduleAutoReconnect(camId, camName, 3000, reason);
+        }
+      }, CHECKING_TIMEOUT_MS);
 
       startStatsMonitor(currentPc, camId, camName);
 
@@ -1153,7 +1365,12 @@
 
       currentPc.onicecandidate = async (e) => {
         if (e.candidate && pc === currentPc) {
-          await addDoc(monCandCol, e.candidate.toJSON()).catch(() => {});
+          diag.addLocal(e.candidate.candidate);
+          try {
+            await addDoc(monCandCol, e.candidate.toJSON());
+          } catch (err) {
+            diag.setError("addDoc monCand: " + (err.message || err));
+          }
         }
       };
 
@@ -1166,38 +1383,68 @@
         await currentPc.setLocalDescription(offer);
 
         const sessionDoc = doc(db, "cameras", camId, "webrtc", "session");
+        const offerPayload = {
+          offer: offer.sdp,
+          callId,
+          updatedAt: Date.now(),
+          ...(customTurn.length ? { turnIceServers: customTurn } : {})
+        };
         // Write WITHOUT merge so any previous answer field is cleared
-        await setDoc(sessionDoc, { offer: offer.sdp, callId, updatedAt: Date.now() });
+        await setDoc(sessionDoc, offerPayload);
+        diag.setStep("Oferta enviada");
 
-        const answerUnsub = onSnapshot(sessionDoc, async (snap) => {
-          if (pc !== currentPc) return;
-          const data = snap.data();
-          if (data && data.callId === callId && data.answer && !remoteDescSet) {
-            try {
-              await currentPc.setRemoteDescription({ type: "answer", sdp: data.answer });
-              remoteDescSet = true;
-              while (pendingCandidates.length > 0) {
-                const queued = pendingCandidates.shift();
-                await currentPc.addIceCandidate(new RTCIceCandidate(queued)).catch(() => {});
+        const answerUnsub = onSnapshot(
+          sessionDoc,
+          async (snap) => {
+            if (pc !== currentPc) return;
+            const data = snap.data();
+            if (data && data.callId === callId && data.answer && !remoteDescSet) {
+              answerReceived = true;
+              diag.setStep("Resposta recebida");
+              try {
+                await currentPc.setRemoteDescription({ type: "answer", sdp: data.answer });
+                remoteDescSet = true;
+                while (pendingCandidates.length > 0) {
+                  const queued = pendingCandidates.shift();
+                  await currentPc.addIceCandidate(new RTCIceCandidate(queued)).catch((err) => {
+                    diag.setError("addIce queue: " + (err.message || err));
+                  });
+                }
+              } catch (err) {
+                diag.setError("setRemoteDesc: " + (err.message || err));
               }
-            } catch (_) {}
+            }
+          },
+          (err) => {
+            diag.setError("onSnap answer: " + (err.message || err));
           }
-        });
+        );
         callUnsubs.push(answerUnsub);
 
-        const camCandUnsub = onSnapshot(camCandCol, (cSnap) => {
-          cSnap.docChanges().forEach((chg) => {
-            if (chg.type !== "added" || pc !== currentPc) return;
-            const candData = chg.doc.data();
-            if (remoteDescSet) {
-              currentPc.addIceCandidate(new RTCIceCandidate(candData)).catch(() => {});
-            } else {
-              pendingCandidates.push(candData);
-            }
-          });
-        });
+        const camCandUnsub = onSnapshot(
+          camCandCol,
+          (cSnap) => {
+            cSnap.docChanges().forEach((chg) => {
+              if (chg.type !== "added" || pc !== currentPc) return;
+              const candData = chg.doc.data();
+              diag.addRemote(candData?.candidate || "");
+              if (remoteDescSet) {
+                currentPc.addIceCandidate(new RTCIceCandidate(candData)).catch((err) => {
+                  diag.setError("addIce: " + (err.message || err));
+                });
+              } else {
+                pendingCandidates.push(candData);
+              }
+            });
+          },
+          (err) => {
+            diag.setError("onSnap camCand: " + (err.message || err));
+          }
+        );
         callUnsubs.push(camCandUnsub);
       } catch (err) {
+        clearCheckingTimeout();
+        diag.setError(err);
         updateBadge("iceBadge", "failed");
         setLiveHint("Erro ao iniciar chamada: " + err.message, true);
       }
@@ -1224,6 +1471,9 @@
           talkTrack = mic.getAudioTracks()[0];
           await audioTransceiver.sender.replaceTrack(talkTrack);
           talkTrack.enabled = true;
+          lanUnlocked = true;
+          const lanBtn = document.getElementById("btnUnlockLan");
+          if (lanBtn) lanBtn.textContent = "Wi-Fi local otimizado ✓";
         } else {
           talkTrack.enabled = !talkTrack.enabled;
         }
