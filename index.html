@@ -203,7 +203,7 @@
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
     import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
     import {
-      getFirestore, doc, setDoc, getDoc, updateDoc, addDoc,
+      initializeFirestore, doc, setDoc, getDoc, updateDoc, addDoc,
       collection, query, where, onSnapshot
     } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 
@@ -218,7 +218,7 @@
 
     const app = initializeApp(firebaseConfig);
     const auth = getAuth(app);
-    const db = getFirestore(app, "sentinelacam-db");
+    const db = initializeFirestore(app, { experimentalAutoDetectLongPolling: true }, "sentinelacam-db");
 
     const TURN_STORAGE_KEY = "sentinelacam_turn_cfg_v1";
     const DEFAULT_LIVE_HINT = 'O vídeo inicia mudo para evitar bloqueio automático do navegador. Toque em "Som: Mudo (Ouvir)" para ativar o áudio da câmera.';
@@ -1297,6 +1297,7 @@
       const callId = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const pendingCandidates = [];
       let remoteDescSet = false;
+      let offerSent = false;
       let answerReceived = false;
 
       currentPc.ontrack = (e) => {
@@ -1351,9 +1352,11 @@
         const state = currentPc.iceConnectionState;
         if (state === "new" || state === "checking") {
           const tip = !lanUnlocked ? ' Tente tocar em "Otimizar Wi-Fi local".' : "";
-          const reason = answerReceived
-            ? `Resposta chegou, mas o roteador/Wi-Fi está bloqueando P2P.${tip}`
-            : `Câmera ainda não respondeu à oferta.${tip}`;
+          const reason = !offerSent
+            ? "Firestore demorou para confirmar a oferta (verifique a conexão)."
+            : answerReceived
+              ? `Resposta chegou, mas o roteador/Wi-Fi está bloqueando P2P.${tip}`
+              : `Câmera ainda não respondeu à oferta.${tip}`;
           scheduleAutoReconnect(camId, camName, 3000, reason);
         }
       }, CHECKING_TIMEOUT_MS);
@@ -1383,15 +1386,6 @@
         await currentPc.setLocalDescription(offer);
 
         const sessionDoc = doc(db, "cameras", camId, "webrtc", "session");
-        const offerPayload = {
-          offer: offer.sdp,
-          callId,
-          updatedAt: Date.now(),
-          ...(customTurn.length ? { turnIceServers: customTurn } : {})
-        };
-        // Write WITHOUT merge so any previous answer field is cleared
-        await setDoc(sessionDoc, offerPayload);
-        diag.setStep("Oferta enviada");
 
         const answerUnsub = onSnapshot(
           sessionDoc,
@@ -1442,6 +1436,20 @@
           }
         );
         callUnsubs.push(camCandUnsub);
+
+        const offerPayload = {
+          offer: offer.sdp,
+          callId,
+          updatedAt: Date.now(),
+          ...(customTurn.length ? { turnIceServers: customTurn } : {})
+        };
+        diag.setStep("Enviando oferta...");
+        // Write WITHOUT merge so any previous answer field is cleared
+        await setDoc(sessionDoc, offerPayload);
+        offerSent = true;
+        if (!answerReceived) {
+          diag.setStep("Oferta enviada");
+        }
       } catch (err) {
         clearCheckingTimeout();
         diag.setError(err);
