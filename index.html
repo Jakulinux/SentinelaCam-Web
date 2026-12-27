@@ -80,8 +80,8 @@
 
   <!-- HOME -->
   <div id="screenHome" class="container">
-    <h1>SentinelaCam<span class="ver-tag">v1.3</span></h1>
-    <p class="sub">Câmera de segurança gratuita no navegador (WebRTC P2P + Firebase) • v1.3</p>
+    <h1>SentinelaCam<span class="ver-tag">v1.4</span></h1>
+    <p class="sub">Câmera de segurança gratuita no navegador (WebRTC P2P + Firebase) • v1.4</p>
     <div class="card">
       <button onclick="enterCameraMode()">Modo Câmera (Celular Antigo)</button>
       <button class="secondary" onclick="enterMonitorMode()">Modo Monitor (Assistir Câmeras)</button>
@@ -114,7 +114,7 @@
   <!-- CAMERA MODE -->
   <div id="screenCamera" class="container hidden">
     <div class="row">
-      <h1>Modo Câmera<span class="ver-tag">v1.3</span></h1>
+      <h1>Modo Câmera<span class="ver-tag">v1.4</span></h1>
       <button class="secondary small" onclick="goHome()">Voltar</button>
     </div>
     <p id="camStatus" class="sub">Verificando status da câmera...</p>
@@ -163,7 +163,7 @@
   <!-- MONITOR MODE -->
   <div id="screenMonitor" class="container hidden">
     <div class="row">
-      <h1>Modo Monitor<span class="ver-tag">v1.3</span></h1>
+      <h1>Modo Monitor<span class="ver-tag">v1.4</span></h1>
       <button class="secondary small" onclick="goHome()">Voltar</button>
     </div>
     <p id="monStatus" class="sub">Conectando ao Firebase...</p>
@@ -200,12 +200,12 @@
   </div>
 
   <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
-    import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
+    import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
     import {
-      initializeFirestore, doc, setDoc, getDoc, updateDoc, addDoc,
+      initializeFirestore, doc, setDoc, getDoc, updateDoc,
       collection, query, where, onSnapshot
-    } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+    } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyAWUeTohy3NJm-VredGBk0yXbQqD3aAGEI",
@@ -218,7 +218,18 @@
 
     const app = initializeApp(firebaseConfig);
     const auth = getAuth(app);
-    const db = initializeFirestore(app, { experimentalAutoDetectLongPolling: true }, "sentinelacam-db");
+    // Force long-polling so Android Chrome WebChannel write streams do not stall silently
+    const db = initializeFirestore(app, {
+      experimentalForceLongPolling: true
+    }, "sentinelacam-db");
+
+    const FIRESTORE_REST_BASE =
+      "https://firestore.googleapis.com/v1/projects/influential-safeguard-k4flp/databases/sentinelacam-db/documents";
+    const SDK_WRITE_TIMEOUT_MS = 4500;
+    const ICE_GATHER_WAIT_MS = 1500;
+    const LATE_CAND_FLUSH_MS = 2000;
+    const MAX_PACKED_CANDIDATES = 20;
+    const MAX_CAND_JSON_CHARS = 5500;
 
     const TURN_STORAGE_KEY = "sentinelacam_turn_cfg_v1";
     const DEFAULT_LIVE_HINT = 'O vídeo inicia mudo para evitar bloqueio automático do navegador. Toque em "Som: Mudo (Ouvir)" para ativar o áudio da câmera.';
@@ -332,7 +343,119 @@
 
     loadTurnFields();
 
-    // Candidate classification & diagnostics tracker
+    // --- Firestore flat-doc REST fallback helpers ---
+
+    function toRestFields(obj) {
+      const fields = {};
+      for (const [k, v] of Object.entries(obj)) {
+        if (typeof v === "string") {
+          fields[k] = { stringValue: v };
+        } else if (typeof v === "number" && Number.isFinite(v)) {
+          fields[k] = { integerValue: String(Math.trunc(v)) };
+        }
+      }
+      return fields;
+    }
+
+    function fromRestDoc(json) {
+      if (!json || !json.fields || typeof json.fields !== "object") return null;
+      const out = {};
+      for (const [k, val] of Object.entries(json.fields)) {
+        if (!val || typeof val !== "object") continue;
+        if (val.stringValue !== undefined) out[k] = val.stringValue;
+        else if (val.integerValue !== undefined) out[k] = Number(val.integerValue);
+        else if (val.doubleValue !== undefined) out[k] = Number(val.doubleValue);
+      }
+      return out;
+    }
+
+    function sessionRestUrl(camId) {
+      return `${FIRESTORE_REST_BASE}/cameras/${encodeURIComponent(camId)}/webrtc/session`;
+    }
+
+    async function writeSessionRest(camId, dataObj, merge) {
+      if (!auth.currentUser) await signInAnonymously(auth);
+      const idToken = await auth.currentUser.getIdToken();
+      let url = sessionRestUrl(camId);
+      if (merge) {
+        const keys = Object.keys(dataObj);
+        if (keys.length > 0) {
+          url += "?" + keys.map((k) => "updateMask.fieldPaths=" + encodeURIComponent(k)).join("&");
+        }
+      }
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+      try {
+        const resp = await fetch(url, {
+          method: "PATCH",
+          headers: {
+            Authorization: "Bearer " + idToken,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ fields: toRestFields(dataObj) }),
+          signal: controller ? controller.signal : undefined
+        });
+        if (!resp.ok) {
+          const errText = await resp.text().catch(() => "");
+          let errMsg = errText;
+          try {
+            const parsed = JSON.parse(errText);
+            errMsg = parsed?.error?.message || errText;
+          } catch (_) {}
+          throw new Error(`REST ${resp.status}: ${String(errMsg).slice(0, 110)}`);
+        }
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    async function readSessionRest(camId) {
+      if (!auth.currentUser) await signInAnonymously(auth);
+      const idToken = await auth.currentUser.getIdToken();
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
+      try {
+        const resp = await fetch(sessionRestUrl(camId), {
+          method: "GET",
+          headers: { Authorization: "Bearer " + idToken },
+          signal: controller ? controller.signal : undefined
+        });
+        if (resp.status === 404) return null;
+        if (!resp.ok) {
+          const errText = await resp.text().catch(() => "");
+          throw new Error(`REST GET ${resp.status}: ${String(errText).slice(0, 90)}`);
+        }
+        return fromRestDoc(await resp.json());
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    async function writeSessionReliable(camId, dataObj, merge, diag) {
+      const sessionDoc = doc(db, "cameras", camId, "webrtc", "session");
+      let timeoutId = null;
+      try {
+        const sdkPromise = merge ? setDoc(sessionDoc, dataObj, { merge: true }) : setDoc(sessionDoc, dataObj);
+        const timeoutPromise = new Promise((_, reject) => {
+          timeoutId = setTimeout(() => reject(new Error("SDK_TIMEOUT")), SDK_WRITE_TIMEOUT_MS);
+        });
+        await Promise.race([sdkPromise, timeoutPromise]);
+        return "SDK";
+      } catch (sdkErr) {
+        try {
+          await writeSessionRest(camId, dataObj, merge);
+          return "REST";
+        } catch (restErr) {
+          if (diag) diag.setError(restErr);
+          throw restErr;
+        }
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+      }
+    }
+
+    // --- Bundled ICE candidate helpers ---
+
     function classifyCandidate(sdpStr) {
       if (!sdpStr || typeof sdpStr !== "string") return null;
       const lower = sdpStr.toLowerCase();
@@ -346,6 +469,80 @@
         return "relay";
       }
       return null;
+    }
+
+    function candidatePriority(sdpStr) {
+      const kind = classifyCandidate(sdpStr);
+      if (kind === "relay") return 0;
+      if (kind === "host") return 1;
+      if (kind === "srflx") return 2;
+      if (kind === "mdns") return 3;
+      return 4;
+    }
+
+    function packCandidates(list) {
+      const seen = new Set();
+      const deduped = [];
+      for (const item of list) {
+        if (!item || !item.candidate || seen.has(item.candidate)) continue;
+        seen.add(item.candidate);
+        deduped.push({
+          candidate: String(item.candidate),
+          sdpMid: item.sdpMid ?? "",
+          sdpMLineIndex: typeof item.sdpMLineIndex === "number" ? item.sdpMLineIndex : 0
+        });
+      }
+      deduped.sort((a, b) => candidatePriority(a.candidate) - candidatePriority(b.candidate));
+      const trimmed = deduped.slice(0, MAX_PACKED_CANDIDATES);
+      while (trimmed.length > 0 && JSON.stringify(trimmed).length > MAX_CAND_JSON_CHARS) {
+        trimmed.pop();
+      }
+      return JSON.stringify(trimmed);
+    }
+
+    function parseCandidates(jsonStr) {
+      if (!jsonStr || typeof jsonStr !== "string") return [];
+      try {
+        const parsed = JSON.parse(jsonStr);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_) {
+        return [];
+      }
+    }
+
+    async function applyRemoteCandidates(targetPc, candJsonStr, appliedSet, diag) {
+      const list = parseCandidates(candJsonStr);
+      for (const c of list) {
+        if (!c || !c.candidate || appliedSet.has(c.candidate)) continue;
+        appliedSet.add(c.candidate);
+        if (diag) diag.addRemote(c.candidate);
+        try {
+          await targetPc.addIceCandidate(new RTCIceCandidate(c));
+        } catch (err) {
+          if (diag) diag.setError("addIce: " + (err.message || err));
+        }
+      }
+    }
+
+    function waitForIceGathering(targetPc, maxMs = ICE_GATHER_WAIT_MS) {
+      if (!targetPc || targetPc.iceGatheringState === "complete") {
+        return Promise.resolve();
+      }
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          targetPc.removeEventListener("icegatheringstatechange", onChange);
+          resolve();
+        };
+        const onChange = () => {
+          if (targetPc.iceGatheringState === "complete") finish();
+        };
+        const timer = setTimeout(finish, maxMs);
+        targetPc.addEventListener("icegatheringstatechange", onChange);
+      });
     }
 
     function createDiagTracker(elId) {
@@ -420,6 +617,7 @@
     // Listener tracking so we always unsubscribe cleanly
     let monitorRosterUnsub = null;
     let callUnsubs = [];
+    let perCallCleanups = [];
 
     function clearAutoReconnectTimer() {
       if (autoReconnectTimer) {
@@ -442,10 +640,18 @@
       }
     }
 
+    function clearPerCallCleanups() {
+      perCallCleanups.forEach((fn) => {
+        try { fn(); } catch (_) {}
+      });
+      perCallCleanups = [];
+    }
+
     function clearCallListeners() {
       clearAutoReconnectTimer();
       clearCheckingTimeout();
       stopStatsMonitor();
+      clearPerCallCleanups();
       callUnsubs.forEach((fn) => {
         try { fn(); } catch (_) {}
       });
@@ -604,6 +810,7 @@
       clearAutoReconnectTimer();
       clearCheckingTimeout();
       stopStatsMonitor();
+      clearPerCallCleanups();
       cameraVideoSender = null;
       if (pc) {
         try {
@@ -897,34 +1104,47 @@
       clearCallListeners();
       const sessionDoc = doc(db, "cameras", camUid, "webrtc", "session");
       let activeCallId = "";
+      let activeRemoteDescSet = false;
+      let activeRemoteCands = new Set();
+      let activeCamDiag = null;
 
-      const sessionUnsub = onSnapshot(sessionDoc, async (snap) => {
-        const data = snap.data();
-        if (!data || !data.offer || !data.callId || data.callId === activeCallId) return;
+      async function handleSessionData(data) {
+        if (!isCameraModeActive || !data || !data.offer || !data.callId) return;
 
-        // Ignore stale offers that were already answered by a previous session
-        if (data.answer) {
+        // Apply late monCandidates updates arriving for the currently active call
+        if (data.callId === activeCallId) {
+          if (pc && activeRemoteDescSet && data.monCandidates) {
+            await applyRemoteCandidates(pc, data.monCandidates, activeRemoteCands, activeCamDiag);
+          }
+          return;
+        }
+
+        // Stale-offer guard: if Camera just opened/resumed and doc already has an answer, skip it
+        if (data.answer && !activeCallId) {
           activeCallId = data.callId;
           return;
         }
 
+        // Set synchronously BEFORE any await so onSnapshot + REST poll never duplicate this call
         activeCallId = data.callId;
         const thisCallId = data.callId;
+        activeRemoteDescSet = false;
+        activeRemoteCands = new Set();
 
         closePeerConnection();
         const diag = createDiagTracker("camDiag");
+        activeCamDiag = diag;
         diag.setStep("Oferta recebida");
         updateBadge("camIceBadge", "checking");
         document.getElementById("camStatus").textContent = "Conectando com o Monitor...";
 
-        // Cleanup any candidate listener from previous callId (keep sessionUnsub as callUnsubs[0])
-        while (callUnsubs.length > 1) {
-          const fn = callUnsubs.pop();
-          try { fn(); } catch (_) {}
+        // Parse TURN servers forwarded by the Monitor (if any), else check local config
+        let turnServers = [];
+        if (data.turnIceServersJson) {
+          try {
+            turnServers = sanitizeIceServerList(JSON.parse(data.turnIceServersJson));
+          } catch (_) {}
         }
-
-        // Merge TURN servers forwarded by the Monitor (if any), else check local config
-        let turnServers = sanitizeIceServerList(data.turnIceServers);
         if (turnServers.length === 0) {
           turnServers = await resolveCustomTurnServers();
         }
@@ -932,8 +1152,7 @@
 
         const currentPc = new RTCPeerConnection(buildIceConfig(turnServers));
         pc = currentPc;
-        const pendingCandidates = [];
-        let remoteDescSet = false;
+        const localCandidates = [];
 
         currentPc.ontrack = (e) => {
           if (pc !== currentPc) return;
@@ -962,41 +1181,12 @@
           diag.setDtls(currentPc.connectionState);
         };
 
-        const camCandCol = collection(db, "cameras", camUid, "webrtc", thisCallId, "camera_candidates");
-        const monCandCol = collection(db, "cameras", camUid, "webrtc", thisCallId, "monitor_candidates");
-
-        currentPc.onicecandidate = async (e) => {
+        currentPc.onicecandidate = (e) => {
           if (e.candidate && pc === currentPc && activeCallId === thisCallId) {
+            localCandidates.push(e.candidate.toJSON());
             diag.addLocal(e.candidate.candidate);
-            try {
-              await addDoc(camCandCol, e.candidate.toJSON());
-            } catch (err) {
-              diag.setError("addDoc camCand: " + (err.message || err));
-            }
           }
         };
-
-        const candUnsub = onSnapshot(
-          monCandCol,
-          (cSnap) => {
-            cSnap.docChanges().forEach((chg) => {
-              if (chg.type !== "added" || pc !== currentPc) return;
-              const candData = chg.doc.data();
-              diag.addRemote(candData?.candidate || "");
-              if (remoteDescSet) {
-                currentPc.addIceCandidate(new RTCIceCandidate(candData)).catch((err) => {
-                  diag.setError("addIce: " + (err.message || err));
-                });
-              } else {
-                pendingCandidates.push(candData);
-              }
-            });
-          },
-          (err) => {
-            diag.setError("onSnap monCand: " + (err.message || err));
-          }
-        );
-        callUnsubs.push(candUnsub);
 
         try {
           await ensureLocalStreamAlive();
@@ -1004,17 +1194,14 @@
           // 1. Set remote offer FIRST
           await currentPc.setRemoteDescription({ type: "offer", sdp: data.offer });
           if (pc !== currentPc) return;
-          remoteDescSet = true;
+          activeRemoteDescSet = true;
 
-          // 2. Flush queued remote ICE candidates
-          while (pendingCandidates.length > 0) {
-            const queued = pendingCandidates.shift();
-            await currentPc.addIceCandidate(new RTCIceCandidate(queued)).catch((err) => {
-              diag.setError("addIce queue: " + (err.message || err));
-            });
+          // 2. Apply bundled monitor candidates
+          if (data.monCandidates) {
+            await applyRemoteCandidates(currentPc, data.monCandidates, activeRemoteCands, diag);
           }
 
-          // 3. Attach local tracks with standard addTrack (verified clean 2 m-lines + stream on Chrome)
+          // 3. Attach local tracks with standard addTrack
           if (localStream) {
             localStream.getTracks().forEach((track) => {
               const sender = currentPc.addTrack(track, localStream);
@@ -1024,26 +1211,68 @@
 
           if (pc !== currentPc) return;
 
-          // 4. Create and publish SDP answer
+          // 4. Create SDP answer and gather initial ICE bundle (1 write instead of ~14 addDoc writes)
           const answer = await currentPc.createAnswer();
           await currentPc.setLocalDescription(answer);
-          await setDoc(sessionDoc, { answer: answer.sdp, callId: thisCallId, updatedAt: Date.now() }, { merge: true });
-          diag.setStep("Resposta enviada");
+          diag.setStep("Reunindo rede...");
+          await waitForIceGathering(currentPc, ICE_GATHER_WAIT_MS);
+          if (pc !== currentPc) return;
+
+          const countBeforeSend = localCandidates.length;
+          const answerPayload = {
+            callId: thisCallId,
+            answer: answer.sdp,
+            camCandidates: packCandidates(localCandidates),
+            updatedAt: Date.now()
+          };
+          const via = await writeSessionReliable(camUid, answerPayload, true, diag);
+          if (pc !== currentPc) return;
+          diag.setStep(`Resposta enviada (${via})`);
 
           // 5. Apply bitrate cap AFTER setLocalDescription(answer)
           if (cameraVideoSender) {
             await applyVideoQualityCap(cameraVideoSender);
           }
+
+          // 6. One late-candidate flush 2s later if additional candidates gathered
+          const flushTimer = setTimeout(async () => {
+            if (pc !== currentPc || activeCallId !== thisCallId) return;
+            if (localCandidates.length > countBeforeSend) {
+              try {
+                await writeSessionReliable(camUid, {
+                  callId: thisCallId,
+                  camCandidates: packCandidates(localCandidates),
+                  updatedAt: Date.now()
+                }, true, diag);
+              } catch (_) {}
+            }
+          }, LATE_CAND_FLUSH_MS);
+          perCallCleanups.push(() => clearTimeout(flushTimer));
         } catch (err) {
           diag.setError(err);
           document.getElementById("camStatus").textContent = "Erro na sinalização WebRTC: " + err.message;
         }
-      }, (err) => {
-        const diagEl = document.getElementById("camDiag");
-        if (diagEl) diagEl.textContent = "Erro Firestore oferta: " + (err.message || err);
-      });
+      }
 
+      const sessionUnsub = onSnapshot(
+        sessionDoc,
+        (snap) => { handleSessionData(snap.data()); },
+        (err) => {
+          const diagEl = document.getElementById("camDiag");
+          if (diagEl) diagEl.textContent = "Erro Firestore oferta: " + (err.message || err);
+        }
+      );
       callUnsubs.push(sessionUnsub);
+
+      // REST fallback poll (3s) so Camera still receives offers even if WebChannel stalls
+      const pollId = setInterval(async () => {
+        if (!isCameraModeActive) return;
+        try {
+          const data = await readSessionRest(camUid);
+          if (data) await handleSessionData(data);
+        } catch (_) {}
+      }, 3000);
+      callUnsubs.push(() => clearInterval(pollId));
     }
 
     // --- MONITOR MODE ---
@@ -1281,7 +1510,7 @@
       updateBadge("iceBadge", "checking");
 
       const diag = createDiagTracker("liveDiag");
-      diag.setStep("Iniciando...");
+      diag.setStep("Criando oferta...");
 
       const remoteVideo = document.getElementById("remoteVideo");
       remoteVideo.muted = true;
@@ -1295,10 +1524,12 @@
       const currentPc = new RTCPeerConnection(buildIceConfig(customTurn));
       pc = currentPc;
       const callId = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const pendingCandidates = [];
+      const localCandidates = [];
+      const appliedRemoteCands = new Set();
       let remoteDescSet = false;
       let offerSent = false;
       let answerReceived = false;
+      let answerAppliedAt = 0;
 
       currentPc.ontrack = (e) => {
         if (pc !== currentPc) return;
@@ -1363,17 +1594,10 @@
 
       startStatsMonitor(currentPc, camId, camName);
 
-      const monCandCol = collection(db, "cameras", camId, "webrtc", callId, "monitor_candidates");
-      const camCandCol = collection(db, "cameras", camId, "webrtc", callId, "camera_candidates");
-
-      currentPc.onicecandidate = async (e) => {
+      currentPc.onicecandidate = (e) => {
         if (e.candidate && pc === currentPc) {
+          localCandidates.push(e.candidate.toJSON());
           diag.addLocal(e.candidate.candidate);
-          try {
-            await addDoc(monCandCol, e.candidate.toJSON());
-          } catch (err) {
-            diag.setError("addDoc monCand: " + (err.message || err));
-          }
         }
       };
 
@@ -1381,75 +1605,96 @@
       currentPc.addTransceiver("video", { direction: "recvonly" });
       audioTransceiver = currentPc.addTransceiver("audio", { direction: "sendrecv" });
 
+      async function handleAnswerData(data) {
+        if (pc !== currentPc || !data || data.callId !== callId) return;
+        if (data.answer && !remoteDescSet) {
+          answerReceived = true;
+          diag.setStep("Resposta recebida");
+          try {
+            await currentPc.setRemoteDescription({ type: "answer", sdp: data.answer });
+            remoteDescSet = true;
+            answerAppliedAt = Date.now();
+          } catch (err) {
+            diag.setError("setRemoteDesc: " + (err.message || err));
+            return;
+          }
+        }
+        if (remoteDescSet && data.camCandidates) {
+          await applyRemoteCandidates(currentPc, data.camCandidates, appliedRemoteCands, diag);
+        }
+      }
+
       try {
         const offer = await currentPc.createOffer();
         await currentPc.setLocalDescription(offer);
+        diag.setStep("Reunindo rede...");
+        await waitForIceGathering(currentPc, ICE_GATHER_WAIT_MS);
+        if (pc !== currentPc) return;
 
         const sessionDoc = doc(db, "cameras", camId, "webrtc", "session");
+        const countBeforeSend = localCandidates.length;
+        const offerPayload = {
+          callId,
+          offer: offer.sdp,
+          monCandidates: packCandidates(localCandidates),
+          updatedAt: Date.now(),
+          ...(customTurn.length ? { turnIceServersJson: JSON.stringify(customTurn) } : {})
+        };
+
+        diag.setStep("Enviando oferta...");
+        // Write WITHOUT merge so any previous answer & camCandidates are cleared
+        const via = await writeSessionReliable(camId, offerPayload, false, diag);
+        if (pc !== currentPc) return;
+        offerSent = true;
+        if (!answerReceived) {
+          diag.setStep(`Oferta enviada (${via})`);
+        }
+
+        // One late-candidate flush 2s later if additional candidates gathered
+        const flushTimer = setTimeout(async () => {
+          if (pc !== currentPc) return;
+          if (localCandidates.length > countBeforeSend) {
+            try {
+              await writeSessionReliable(camId, {
+                callId,
+                monCandidates: packCandidates(localCandidates),
+                updatedAt: Date.now()
+              }, true, diag);
+            } catch (_) {}
+          }
+        }, LATE_CAND_FLUSH_MS);
+        callUnsubs.push(() => clearTimeout(flushTimer));
 
         const answerUnsub = onSnapshot(
           sessionDoc,
-          async (snap) => {
-            if (pc !== currentPc) return;
-            const data = snap.data();
-            if (data && data.callId === callId && data.answer && !remoteDescSet) {
-              answerReceived = true;
-              diag.setStep("Resposta recebida");
-              try {
-                await currentPc.setRemoteDescription({ type: "answer", sdp: data.answer });
-                remoteDescSet = true;
-                while (pendingCandidates.length > 0) {
-                  const queued = pendingCandidates.shift();
-                  await currentPc.addIceCandidate(new RTCIceCandidate(queued)).catch((err) => {
-                    diag.setError("addIce queue: " + (err.message || err));
-                  });
-                }
-              } catch (err) {
-                diag.setError("setRemoteDesc: " + (err.message || err));
-              }
-            }
-          },
-          (err) => {
-            diag.setError("onSnap answer: " + (err.message || err));
-          }
+          (snap) => { handleAnswerData(snap.data()); },
+          (err) => { diag.setError("onSnap answer: " + (err.message || err)); }
         );
         callUnsubs.push(answerUnsub);
 
-        const camCandUnsub = onSnapshot(
-          camCandCol,
-          (cSnap) => {
-            cSnap.docChanges().forEach((chg) => {
-              if (chg.type !== "added" || pc !== currentPc) return;
-              const candData = chg.doc.data();
-              diag.addRemote(candData?.candidate || "");
-              if (remoteDescSet) {
-                currentPc.addIceCandidate(new RTCIceCandidate(candData)).catch((err) => {
-                  diag.setError("addIce: " + (err.message || err));
-                });
-              } else {
-                pendingCandidates.push(candData);
-              }
-            });
-          },
-          (err) => {
-            diag.setError("onSnap camCand: " + (err.message || err));
+        // REST fallback poll (2.5s) stops automatically once connected or after late candidates settle
+        const pollId = setInterval(async () => {
+          if (pc !== currentPc) {
+            clearInterval(pollId);
+            return;
           }
-        );
-        callUnsubs.push(camCandUnsub);
-
-        const offerPayload = {
-          offer: offer.sdp,
-          callId,
-          updatedAt: Date.now(),
-          ...(customTurn.length ? { turnIceServers: customTurn } : {})
-        };
-        diag.setStep("Enviando oferta...");
-        // Write WITHOUT merge so any previous answer field is cleared
-        await setDoc(sessionDoc, offerPayload);
-        offerSent = true;
-        if (!answerReceived) {
-          diag.setStep("Oferta enviada");
-        }
+          const iceState = currentPc.iceConnectionState;
+          if (
+            iceState === "connected" ||
+            iceState === "completed" ||
+            (answerAppliedAt > 0 && Date.now() - answerAppliedAt > 10_000)
+          ) {
+            clearInterval(pollId);
+            return;
+          }
+          try {
+            const data = await readSessionRest(camId);
+            if (data) await handleAnswerData(data);
+          } catch (err) {
+            diag.setError(err);
+          }
+        }, 2500);
+        callUnsubs.push(() => clearInterval(pollId));
       } catch (err) {
         clearCheckingTimeout();
         diag.setError(err);
