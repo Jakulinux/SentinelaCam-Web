@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#0f172a" />
   <title>SentinelaCam — Câmera de Segurança</title>
   <link rel="manifest" href="./manifest.json" />
+  <script src="https://cdn.jsdelivr.net/npm/mqtt@5.17.0/dist/mqtt.min.js"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -55,7 +56,18 @@
     .hidden { display: none !important; }
     .hint { font-size: 0.8rem; color: var(--muted); line-height: 1.4; margin-top: 8px; }
     .hint.warn-text { color: #fcd34d; }
+    .hint.ok-text { color: #86efac; }
     .stats-line { font-size: 0.8rem; color: #cbd5e1; margin-top: 8px; font-variant-numeric: tabular-nums; }
+    .key-display {
+      margin-top: 8px; padding: 12px; border-radius: 10px;
+      background: #0f172a; border: 1px solid var(--border);
+      text-align: center; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 1.25rem; font-weight: 800; letter-spacing: 2px; word-break: break-all;
+    }
+    .broker-line {
+      font-size: 0.78rem; color: #cbd5e1; margin-top: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
     .diag-box {
       margin-top: 8px; padding: 8px 10px; border-radius: 8px;
       background: #0b1120; border: 1px solid #1e293b; color: #94a3b8;
@@ -80,13 +92,13 @@
 
   <!-- HOME -->
   <div id="screenHome" class="container">
-    <h1>SentinelaCam<span class="ver-tag">v1.4</span></h1>
-    <p class="sub">Câmera de segurança gratuita no navegador (WebRTC P2P + Firebase) • v1.4</p>
+    <h1>SentinelaCam<span class="ver-tag">v2.0</span></h1>
+    <p class="sub">Câmera de segurança P2P gratuita no navegador (WebRTC + MQTT WSS AES-256) • v2.0</p>
     <div class="card">
       <button onclick="enterCameraMode()">Modo Câmera (Celular Antigo)</button>
       <button class="secondary" onclick="enterMonitorMode()">Modo Monitor (Assistir Câmeras)</button>
       <p class="hint">
-        Abra este mesmo link nos dois celulares. Cada câmera só aceita conexão do Monitor pareado com o código de 6 dígitos.
+        Zero cadastro e sem limite diário. Vídeo e áudio vão direto entre os dois celulares (P2P); a sinalização inicial é cifrada com AES-256-GCM ponta-a-ponta.
       </p>
     </div>
 
@@ -114,29 +126,29 @@
   <!-- CAMERA MODE -->
   <div id="screenCamera" class="container hidden">
     <div class="row">
-      <h1>Modo Câmera<span class="ver-tag">v1.4</span></h1>
+      <h1>Modo Câmera<span class="ver-tag">v2.0</span></h1>
       <button class="secondary small" onclick="goHome()">Voltar</button>
     </div>
-    <p id="camStatus" class="sub">Verificando status da câmera...</p>
+    <p id="camStatus" class="sub">Pronto para parear ou retomar.</p>
 
     <div id="resumeCard" class="card hidden">
       <strong id="resumeTitle">Câmera já pareada</strong>
-      <p class="hint" style="margin-top:4px;">Este aparelho já está vinculado a um Monitor. Toque abaixo para retomar sem gerar novo código.</p>
+      <p class="hint" style="margin-top:4px;">Este aparelho já tem uma Chave da Casa salva. Toque abaixo para retomar imediatamente.</p>
       <button class="success" onclick="resumePairedCamera()">Retomar Câmera (Já Pareada)</button>
     </div>
 
     <div class="card">
       <label for="camNameInput">Nome da Câmera</label>
       <input id="camNameInput" value="Sala" placeholder="Ex: Sala, Garagem" />
-      <label for="pairCodeInput">Código de Pareamento (6 dígitos)</label>
-      <input id="pairCodeInput" placeholder="Ex: A1B2C3" style="text-transform:uppercase;" maxlength="8" />
+      <label for="pairKeyInput">Chave da Casa (ou abra pelo Link de Pareamento do Monitor)</label>
+      <input id="pairKeyInput" placeholder="Ex: K7M9-P2X4-Q8R5-V3N6" style="text-transform:uppercase;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;" />
       <label for="qualitySelect">Qualidade do Vídeo</label>
       <select id="qualitySelect">
         <option value="low">Baixa — 360p, 12 fps, 250 kbps (mais estável)</option>
         <option value="med" selected>Estável — 480p, 15 fps, 500 kbps (recomendado)</option>
         <option value="hd">Alta — 720p, 20 fps, 1.2 Mbps</option>
       </select>
-      <button onclick="startCameraAndPair()">Parear e Iniciar Câmera</button>
+      <button onclick="startCameraAndPair()">Salvar Chave e Iniciar Câmera</button>
       <div class="btn-group">
         <button id="btnSwitchCam" class="secondary small hidden" onclick="switchCamera()">Trocar Câmera</button>
         <button class="secondary small" onclick="toggleBlackScreen(true)">Modo Tela Preta</button>
@@ -145,6 +157,7 @@
         <span class="hint" style="margin-top:0;">Conexão com Monitor:</span>
         <span id="camIceBadge" class="badge off">Aguardando</span>
       </div>
+      <div id="camBrokerLine" class="broker-line">Brokers: EMQX ... | HiveMQ ...</div>
       <div id="wakeLockStatus" class="hint"></div>
       <div id="camDiag" class="diag-box">Sinal: aguardando oferta</div>
     </div>
@@ -163,17 +176,21 @@
   <!-- MONITOR MODE -->
   <div id="screenMonitor" class="container hidden">
     <div class="row">
-      <h1>Modo Monitor<span class="ver-tag">v1.4</span></h1>
+      <h1>Modo Monitor<span class="ver-tag">v2.0</span></h1>
       <button class="secondary small" onclick="goHome()">Voltar</button>
     </div>
-    <p id="monStatus" class="sub">Conectando ao Firebase...</p>
+    <p id="monStatus" class="sub">Preparando canal criptografado...</p>
 
     <div class="card">
-      <button onclick="generatePairingCode()">+ Parear Nova Câmera</button>
-      <div id="pairCodeBox" class="hidden" style="margin-top:12px;text-align:center;">
-        <div style="color:var(--muted);font-size:0.85rem;">Digite este código no celular câmera (expira em 5 min):</div>
-        <div id="generatedCode" style="font-size:2rem;font-weight:800;letter-spacing:4px;margin-top:4px;"></div>
+      <strong style="font-size:0.95rem;">Pareamento (Chave da Casa — E2E AES-256)</strong>
+      <div id="houseKeyDisplay" class="key-display">----</div>
+      <div class="btn-group">
+        <button class="small" onclick="copyPairingLink()">Copiar Link de Pareamento</button>
+        <button class="secondary small" onclick="copyHouseKey()">Copiar Chave</button>
+        <button class="secondary small" onclick="rotateHouseKey()">Trocar / Revogar Chave</button>
       </div>
+      <div id="pairActionMsg" class="hint">Envie o Link de Pareamento para o celular antigo (ex: seu próprio WhatsApp) e abra lá para conectar em 1 toque.</div>
+      <div id="monBrokerLine" class="broker-line">Brokers: EMQX ... | HiveMQ ...</div>
     </div>
 
     <div id="liveCard" class="card hidden">
@@ -194,44 +211,39 @@
     </div>
 
     <div class="card">
-      <strong>Minhas Câmeras</strong>
+      <div class="row">
+        <strong>Minhas Câmeras</strong>
+        <button class="secondary small" onclick="pingCameras()">Atualizar</button>
+      </div>
       <div id="camerasList" style="margin-top:10px;color:var(--muted);">Nenhuma câmera pareada ainda.</div>
     </div>
   </div>
 
   <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
-    import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
-    import {
-      initializeFirestore, doc, setDoc, getDoc, updateDoc,
-      collection, query, where, onSnapshot
-    } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
+    const APP_VERSION = "v2.0";
 
-    const firebaseConfig = {
-      apiKey: "AIzaSyAWUeTohy3NJm-VredGBk0yXbQqD3aAGEI",
-      authDomain: "influential-safeguard-k4flp.firebaseapp.com",
-      projectId: "influential-safeguard-k4flp",
-      storageBucket: "influential-safeguard-k4flp.firebasestorage.app",
-      messagingSenderId: "299943478193",
-      appId: "1:299943478193:web:be167c6bea08a04d10f390"
+    const BROKERS = [
+      { name: "EMQX", url: "wss://broker.emqx.io:8084/mqtt" },
+      { name: "HiveMQ", url: "wss://broker.hivemq.com:8884/mqtt" }
+    ];
+
+    const STORAGE_KEYS = {
+      monitorKey: "sentinelacam_v2_monitor_key",
+      monitorCams: "sentinelacam_v2_monitor_cams",
+      cameraKey: "sentinelacam_v2_camera_key",
+      cameraId: "sentinelacam_v2_camera_id",
+      cameraName: "sentinelacam_v2_camera_name",
+      turn: "sentinelacam_turn_cfg_v1"
     };
 
-    const app = initializeApp(firebaseConfig);
-    const auth = getAuth(app);
-    // Force long-polling so Android Chrome WebChannel write streams do not stall silently
-    const db = initializeFirestore(app, {
-      experimentalForceLongPolling: true
-    }, "sentinelacam-db");
-
-    const FIRESTORE_REST_BASE =
-      "https://firestore.googleapis.com/v1/projects/influential-safeguard-k4flp/databases/sentinelacam-db/documents";
-    const SDK_WRITE_TIMEOUT_MS = 4500;
     const ICE_GATHER_WAIT_MS = 1500;
     const LATE_CAND_FLUSH_MS = 2000;
     const MAX_PACKED_CANDIDATES = 20;
     const MAX_CAND_JSON_CHARS = 5500;
+    const PRESENCE_INTERVAL_MS = 15_000;
+    const MONITOR_RERENDER_MS = 10_000;
+    const CAMERA_ONLINE_TTL_MS = 45_000;
 
-    const TURN_STORAGE_KEY = "sentinelacam_turn_cfg_v1";
     const DEFAULT_LIVE_HINT = 'O vídeo inicia mudo para evitar bloqueio automático do navegador. Toque em "Som: Mudo (Ouvir)" para ativar o áudio da câmera.';
     const CAMERA_HIDDEN_WARN = "A tela do celular câmera apagou ou o Chrome foi minimizado — mantenha o Chrome aberto com Modo Tela Preta";
     const MAX_AUTO_RECONNECTS = 5;
@@ -244,6 +256,320 @@
       med: { width: 854, height: 480, frameRate: 15, maxBitrate: 500_000 },
       hd:  { width: 1280, height: 720, frameRate: 20, maxBitrate: 1_200_000 }
     };
+
+    // --- Web Crypto E2E Encryption Module (AES-256-GCM + PBKDF2) ---
+
+    function randomHex(byteLen = 8) {
+      const bytes = new Uint8Array(byteLen);
+      crypto.getRandomValues(bytes);
+      let out = "";
+      for (let i = 0; i < bytes.length; i++) {
+        out += bytes[i].toString(16).padStart(2, "0");
+      }
+      return out;
+    }
+
+    function normalizeSecret(raw) {
+      return String(raw || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    }
+
+    function formatSecretKey(raw) {
+      const clean = normalizeSecret(raw);
+      if (clean.length === 16) {
+        return clean.replace(/(.{4})(?=.)/g, "$1-");
+      }
+      return clean;
+    }
+
+    function generateSecretKey() {
+      const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars (256 % 32 === 0, zero bias)
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      let raw = "";
+      for (let i = 0; i < bytes.length; i++) {
+        raw += alphabet[bytes[i] % alphabet.length];
+      }
+      return formatSecretKey(raw);
+    }
+
+    function bytesToBase64(bytes) {
+      const chunkSize = 8192;
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+        for (let j = 0; j < sub.length; j++) {
+          binary += String.fromCharCode(sub[j]);
+        }
+      }
+      return btoa(binary);
+    }
+
+    function base64ToBytes(b64) {
+      const binary = atob(b64);
+      const out = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        out[i] = binary.charCodeAt(i);
+      }
+      return out;
+    }
+
+    async function deriveCryptoMaterial(rawSecret) {
+      const normalized = normalizeSecret(rawSecret);
+      if (normalized.length < 6) {
+        throw new Error("A Chave da Casa precisa ter pelo menos 6 letras/números.");
+      }
+      if (!crypto?.subtle) {
+        throw new Error("Criptografia Web Crypto indisponível (use HTTPS).");
+      }
+      const enc = new TextEncoder();
+      const topicDigest = await crypto.subtle.digest("SHA-256", enc.encode("sentinelacam-topic-v2:" + normalized));
+      const topicBytes = new Uint8Array(topicDigest);
+      let topicHash = "";
+      for (let i = 0; i < 16; i++) {
+        topicHash += topicBytes[i].toString(16).padStart(2, "0");
+      }
+
+      const keyMaterial = await crypto.subtle.importKey(
+        "raw",
+        enc.encode(normalized),
+        "PBKDF2",
+        false,
+        ["deriveKey"]
+      );
+      const aesKey = await crypto.subtle.deriveKey(
+        {
+          name: "PBKDF2",
+          salt: enc.encode("sentinelacam-aes-salt-v2"),
+          iterations: 100_000,
+          hash: "SHA-256"
+        },
+        keyMaterial,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"]
+      );
+
+      return { topicPrefix: "scam/v2/" + topicHash, aesKey, normalized };
+    }
+
+    async function encryptJson(aesKey, obj) {
+      const iv = new Uint8Array(12);
+      crypto.getRandomValues(iv);
+      const plaintext = new TextEncoder().encode(JSON.stringify(obj));
+      const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, plaintext);
+      return JSON.stringify({
+        v: 2,
+        iv: bytesToBase64(iv),
+        ct: bytesToBase64(new Uint8Array(cipherBuf))
+      });
+    }
+
+    async function decryptJson(aesKey, rawStr) {
+      try {
+        const envelope = JSON.parse(rawStr);
+        if (!envelope || envelope.v !== 2 || typeof envelope.iv !== "string" || typeof envelope.ct !== "string") {
+          return null;
+        }
+        const iv = base64ToBytes(envelope.iv);
+        const ct = base64ToBytes(envelope.ct);
+        const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, aesKey, ct);
+        const text = new TextDecoder().decode(new Uint8Array(plainBuf));
+        const obj = JSON.parse(text);
+        return obj && typeof obj === "object" ? obj : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    // --- Dual-Broker Encrypted MQTT Mesh ---
+
+    function createMqttMesh({ aesKey, onMessage, onBrokerStatusChange }) {
+      if (!window.mqtt || typeof window.mqtt.connect !== "function") {
+        throw new Error("Biblioteca MQTT.js não carregou. Verifique a internet e recarregue a página.");
+      }
+
+      let closed = false;
+      const subscribedTopics = new Set();
+      const seenMsgIds = new Set();
+      const decoder = new TextDecoder();
+      const entries = [];
+      let readyWaiters = [];
+
+      function getStatusText() {
+        return entries.map((e) => `${e.name} ${e.connected ? "✓" : e.failed ? "✗" : "..."}`).join(" | ");
+      }
+
+      function emitStatus() {
+        if (onBrokerStatusChange) onBrokerStatusChange(getStatusText());
+      }
+
+      function notifyReady() {
+        if (entries.some((e) => e.connected) && readyWaiters.length > 0) {
+          const waiters = readyWaiters;
+          readyWaiters = [];
+          waiters.forEach((fn) => fn(true));
+        }
+      }
+
+      function recordMsgId(msgId) {
+        if (!msgId) return true;
+        if (seenMsgIds.has(msgId)) return false;
+        seenMsgIds.add(msgId);
+        if (seenMsgIds.size > 300) {
+          const oldest = seenMsgIds.values().next().value;
+          seenMsgIds.delete(oldest);
+        }
+        return true;
+      }
+
+      for (const broker of BROKERS) {
+        const entry = { name: broker.name, url: broker.url, connected: false, failed: false, client: null };
+        entries.push(entry);
+
+        const client = window.mqtt.connect(broker.url, {
+          clean: true,
+          reconnectPeriod: 3000,
+          connectTimeout: 8000,
+          keepalive: 30,
+          clientId: `sc_${randomHex(8)}`
+        });
+        entry.client = client;
+
+        client.on("connect", () => {
+          if (closed) return;
+          entry.connected = true;
+          entry.failed = false;
+          for (const t of subscribedTopics) {
+            client.subscribe(t, { qos: 0 });
+          }
+          emitStatus();
+          notifyReady();
+        });
+
+        client.on("reconnect", () => {
+          if (closed) return;
+          entry.connected = false;
+          emitStatus();
+        });
+
+        client.on("offline", () => {
+          if (closed) return;
+          entry.connected = false;
+          emitStatus();
+        });
+
+        client.on("close", () => {
+          if (closed) return;
+          entry.connected = false;
+          emitStatus();
+        });
+
+        client.on("error", () => {
+          if (closed) return;
+          entry.connected = false;
+          entry.failed = true;
+          emitStatus();
+        });
+
+        client.on("message", async (topic, payload) => {
+          if (closed) return;
+          const text = payload instanceof Uint8Array ? decoder.decode(payload) : String(payload || "");
+          const msg = await decryptJson(aesKey, text);
+          if (closed || !msg) return;
+          if (!recordMsgId(msg.msgId)) return;
+          if (onMessage) onMessage(topic, msg);
+        });
+      }
+
+      emitStatus();
+
+      function waitUntilReady(maxMs = 6000) {
+        if (closed) return Promise.resolve(false);
+        if (entries.some((e) => e.connected)) return Promise.resolve(true);
+        return new Promise((resolve) => {
+          let done = false;
+          const finish = (ok) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            readyWaiters = readyWaiters.filter((fn) => fn !== finish);
+            resolve(ok);
+          };
+          const timer = setTimeout(() => finish(false), maxMs);
+          readyWaiters.push(finish);
+        });
+      }
+
+      return {
+        getStatusText,
+        hasConnectedBroker() {
+          return entries.some((e) => e.connected);
+        },
+        subscribe(topic) {
+          if (closed) return;
+          subscribedTopics.add(topic);
+          for (const e of entries) {
+            if (e.connected && e.client) {
+              try { e.client.subscribe(topic, { qos: 0 }); } catch (_) {}
+            }
+          }
+        },
+        unsubscribe(topic) {
+          subscribedTopics.delete(topic);
+          for (const e of entries) {
+            if (e.connected && e.client) {
+              try { e.client.unsubscribe(topic); } catch (_) {}
+            }
+          }
+        },
+        async publishEncrypted(topic, obj) {
+          if (closed) throw new Error("Canal MQTT encerrado.");
+          const ready = await waitUntilReady(6000);
+          if (closed) throw new Error("Canal MQTT encerrado.");
+          if (!ready) throw new Error("Nenhum broker MQTT conectado (verifique a internet).");
+
+          const packetObj = {
+            ...obj,
+            msgId: randomHex(12),
+            ts: Date.now()
+          };
+          // Prevent own echoed delivery if somehow subscribed to same topic
+          recordMsgId(packetObj.msgId);
+
+          const envelope = await encryptJson(aesKey, packetObj);
+          let sentCount = 0;
+          for (const e of entries) {
+            if (e.connected && e.client) {
+              try {
+                e.client.publish(topic, envelope, { qos: 0, retain: false });
+                sentCount += 1;
+              } catch (_) {}
+            }
+          }
+          if (sentCount === 0) {
+            throw new Error("Falha ao enviar sinalização aos brokers MQTT.");
+          }
+          return sentCount;
+        },
+        disconnect() {
+          closed = true;
+          const waiters = readyWaiters;
+          readyWaiters = [];
+          waiters.forEach((fn) => fn(false));
+          subscribedTopics.clear();
+          seenMsgIds.clear();
+          for (const e of entries) {
+            if (e.client) {
+              try { e.client.removeAllListeners(); e.client.end(true); } catch (_) {}
+              e.client = null;
+            }
+            e.connected = false;
+          }
+        }
+      };
+    }
+
+    // --- Quality, ICE & TURN helpers ---
 
     function getSelectedQuality() {
       const el = document.getElementById("qualitySelect");
@@ -265,13 +591,12 @@
 
     async function resolveCustomTurnServers() {
       try {
-        const raw = localStorage.getItem(TURN_STORAGE_KEY);
+        const raw = localStorage.getItem(STORAGE_KEYS.turn);
         if (!raw) return [];
         const parsed = JSON.parse(raw);
         const url = (parsed && parsed.url ? String(parsed.url) : "").trim();
         if (!url) return [];
 
-        // Support Metered Open Relay / REST API URL returning JSON iceServers
         if (url.startsWith("https://")) {
           const controller = typeof AbortController === "function" ? new AbortController() : null;
           const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
@@ -311,7 +636,7 @@
 
     function loadTurnFields() {
       try {
-        const raw = localStorage.getItem(TURN_STORAGE_KEY);
+        const raw = localStorage.getItem(STORAGE_KEYS.turn);
         if (!raw) return;
         const parsed = JSON.parse(raw);
         document.getElementById("turnUrlInput").value = parsed.url || "";
@@ -329,12 +654,12 @@
         msg.textContent = "Informe uma URL TURN ou URL https:// da API, ou toque em Limpar.";
         return;
       }
-      localStorage.setItem(TURN_STORAGE_KEY, JSON.stringify({ url, username, credential }));
+      localStorage.setItem(STORAGE_KEYS.turn, JSON.stringify({ url, username, credential }));
       msg.textContent = "Servidor TURN salvo neste aparelho (será compartilhado com a Câmera).";
     };
 
     window.clearTurnConfig = () => {
-      localStorage.removeItem(TURN_STORAGE_KEY);
+      localStorage.removeItem(STORAGE_KEYS.turn);
       document.getElementById("turnUrlInput").value = "";
       document.getElementById("turnUserInput").value = "";
       document.getElementById("turnCredInput").value = "";
@@ -342,117 +667,6 @@
     };
 
     loadTurnFields();
-
-    // --- Firestore flat-doc REST fallback helpers ---
-
-    function toRestFields(obj) {
-      const fields = {};
-      for (const [k, v] of Object.entries(obj)) {
-        if (typeof v === "string") {
-          fields[k] = { stringValue: v };
-        } else if (typeof v === "number" && Number.isFinite(v)) {
-          fields[k] = { integerValue: String(Math.trunc(v)) };
-        }
-      }
-      return fields;
-    }
-
-    function fromRestDoc(json) {
-      if (!json || !json.fields || typeof json.fields !== "object") return null;
-      const out = {};
-      for (const [k, val] of Object.entries(json.fields)) {
-        if (!val || typeof val !== "object") continue;
-        if (val.stringValue !== undefined) out[k] = val.stringValue;
-        else if (val.integerValue !== undefined) out[k] = Number(val.integerValue);
-        else if (val.doubleValue !== undefined) out[k] = Number(val.doubleValue);
-      }
-      return out;
-    }
-
-    function sessionRestUrl(camId) {
-      return `${FIRESTORE_REST_BASE}/cameras/${encodeURIComponent(camId)}/webrtc/session`;
-    }
-
-    async function writeSessionRest(camId, dataObj, merge) {
-      if (!auth.currentUser) await signInAnonymously(auth);
-      const idToken = await auth.currentUser.getIdToken();
-      let url = sessionRestUrl(camId);
-      if (merge) {
-        const keys = Object.keys(dataObj);
-        if (keys.length > 0) {
-          url += "?" + keys.map((k) => "updateMask.fieldPaths=" + encodeURIComponent(k)).join("&");
-        }
-      }
-      const controller = typeof AbortController === "function" ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
-      try {
-        const resp = await fetch(url, {
-          method: "PATCH",
-          headers: {
-            Authorization: "Bearer " + idToken,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({ fields: toRestFields(dataObj) }),
-          signal: controller ? controller.signal : undefined
-        });
-        if (!resp.ok) {
-          const errText = await resp.text().catch(() => "");
-          let errMsg = errText;
-          try {
-            const parsed = JSON.parse(errText);
-            errMsg = parsed?.error?.message || errText;
-          } catch (_) {}
-          throw new Error(`REST ${resp.status}: ${String(errMsg).slice(0, 110)}`);
-        }
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-    }
-
-    async function readSessionRest(camId) {
-      if (!auth.currentUser) await signInAnonymously(auth);
-      const idToken = await auth.currentUser.getIdToken();
-      const controller = typeof AbortController === "function" ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
-      try {
-        const resp = await fetch(sessionRestUrl(camId), {
-          method: "GET",
-          headers: { Authorization: "Bearer " + idToken },
-          signal: controller ? controller.signal : undefined
-        });
-        if (resp.status === 404) return null;
-        if (!resp.ok) {
-          const errText = await resp.text().catch(() => "");
-          throw new Error(`REST GET ${resp.status}: ${String(errText).slice(0, 90)}`);
-        }
-        return fromRestDoc(await resp.json());
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-    }
-
-    async function writeSessionReliable(camId, dataObj, merge, diag) {
-      const sessionDoc = doc(db, "cameras", camId, "webrtc", "session");
-      let timeoutId = null;
-      try {
-        const sdkPromise = merge ? setDoc(sessionDoc, dataObj, { merge: true }) : setDoc(sessionDoc, dataObj);
-        const timeoutPromise = new Promise((_, reject) => {
-          timeoutId = setTimeout(() => reject(new Error("SDK_TIMEOUT")), SDK_WRITE_TIMEOUT_MS);
-        });
-        await Promise.race([sdkPromise, timeoutPromise]);
-        return "SDK";
-      } catch (sdkErr) {
-        try {
-          await writeSessionRest(camId, dataObj, merge);
-          return "REST";
-        } catch (restErr) {
-          if (diag) diag.setError(restErr);
-          throw restErr;
-        }
-      } finally {
-        if (timeoutId) clearTimeout(timeoutId);
-      }
-    }
 
     // --- Bundled ICE candidate helpers ---
 
@@ -547,6 +761,7 @@
 
     function createDiagTracker(elId) {
       const state = {
+        brokers: lastBrokerStatus,
         step: "aguardando",
         ice: "new",
         dtls: "new",
@@ -561,6 +776,7 @@
         const l = state.local;
         const r = state.remote;
         const lines = [
+          `Brokers: ${state.brokers}`,
           `Sinal: ${state.step} | ICE: ${state.ice} | DTLS: ${state.dtls}`,
           `Cand L: ${l.host}/${l.mdns}/${l.srflx}/${l.relay} | R: ${r.host}/${r.mdns}/${r.srflx}/${r.relay} (h/m/s/r)`
         ];
@@ -573,6 +789,7 @@
       render();
 
       return {
+        setBrokers(b) { state.brokers = b; render(); },
         setStep(step) { state.step = step; render(); },
         setIce(ice) { state.ice = ice || "—"; render(); },
         setDtls(dtls) { state.dtls = dtls || "—"; render(); },
@@ -591,7 +808,33 @@
       };
     }
 
-    // Runtime state
+    // --- Clipboard helper ---
+
+    async function copyText(text) {
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch (_) {}
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        return ok;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    // --- Runtime State ---
+
     let pc = null;
     let localStream = null;
     let talkTrack = null;
@@ -600,24 +843,46 @@
     let recordedChunks = [];
     let wakeLock = null;
     let isCameraModeActive = false;
+    let isMonitorModeActive = false;
     let currentFacingMode = "environment";
-    let heartbeatTimer = null;
+    let presenceTimer = null;
+    let monitorRerenderTimer = null;
     let activeMonitorCamera = null;
-    let pairedCameraId = null;
     let cameraVideoSender = null;
     let lanUnlocked = false;
 
-    // Auto-reconnect, checking timeout & stats state (Monitor)
+    let mqttMesh = null;
+    let activeCrypto = null;
+    let lastBrokerStatus = "EMQX ... | HiveMQ ...";
+
+    // Camera signaling state
+    let camIdValue = null;
+    let camActiveCallId = "";
+    let camRemoteDescSet = false;
+    let camRemoteCands = new Set();
+    let camDiagTracker = null;
+
+    // Monitor signaling / auto-reconnect / stats state
+    let monActiveTopic = null;
+    let monActiveHandler = null;
+    let monHouseKey = "";
     let autoReconnectTimer = null;
     let checkingTimeout = null;
     let reconnectAttempt = 0;
     let statsTimer = null;
+    let monDiagTracker = null;
     let latestCamerasMap = new Map();
-
-    // Listener tracking so we always unsubscribe cleanly
-    let monitorRosterUnsub = null;
-    let callUnsubs = [];
     let perCallCleanups = [];
+
+    function updateBrokerUI(text) {
+      lastBrokerStatus = text;
+      const camLine = document.getElementById("camBrokerLine");
+      const monLine = document.getElementById("monBrokerLine");
+      if (camLine) camLine.textContent = "Brokers: " + text;
+      if (monLine) monLine.textContent = "Brokers: " + text;
+      if (camDiagTracker) camDiagTracker.setBrokers(text);
+      if (monDiagTracker) monDiagTracker.setBrokers(text);
+    }
 
     function clearAutoReconnectTimer() {
       if (autoReconnectTimer) {
@@ -640,6 +905,20 @@
       }
     }
 
+    function stopPresenceTimer() {
+      if (presenceTimer) {
+        clearInterval(presenceTimer);
+        presenceTimer = null;
+      }
+    }
+
+    function stopMonitorRerenderTimer() {
+      if (monitorRerenderTimer) {
+        clearInterval(monitorRerenderTimer);
+        monitorRerenderTimer = null;
+      }
+    }
+
     function clearPerCallCleanups() {
       perCallCleanups.forEach((fn) => {
         try { fn(); } catch (_) {}
@@ -647,30 +926,15 @@
       perCallCleanups = [];
     }
 
-    function clearCallListeners() {
-      clearAutoReconnectTimer();
-      clearCheckingTimeout();
-      stopStatsMonitor();
-      clearPerCallCleanups();
-      callUnsubs.forEach((fn) => {
-        try { fn(); } catch (_) {}
-      });
-      callUnsubs = [];
-    }
-
-    function clearAllListeners() {
-      clearCallListeners();
-      if (monitorRosterUnsub) {
-        try { monitorRosterUnsub(); } catch (_) {}
-        monitorRosterUnsub = null;
+    function disconnectMesh() {
+      if (mqttMesh) {
+        mqttMesh.disconnect();
+        mqttMesh = null;
       }
-    }
-
-    function stopHeartbeat() {
-      if (heartbeatTimer) {
-        clearInterval(heartbeatTimer);
-        heartbeatTimer = null;
-      }
+      monActiveTopic = null;
+      monActiveHandler = null;
+      activeCrypto = null;
+      updateBrokerUI("EMQX ... | HiveMQ ...");
     }
 
     function setWakeLockStatus(msg, isWarn = false) {
@@ -708,16 +972,6 @@
       }
     }
 
-    async function reportCameraVisibility() {
-      if (!pairedCameraId || !isCameraModeActive) return;
-      try {
-        await setDoc(doc(db, "cameras", pairedCameraId), {
-          pageVisible: !document.hidden,
-          lastSeen: Date.now()
-        }, { merge: true });
-      } catch (_) {}
-    }
-
     async function ensureLocalStreamAlive() {
       if (!isCameraModeActive) return;
       const videoTrack = localStream?.getVideoTracks?.()[0];
@@ -749,7 +1003,7 @@
 
     document.addEventListener("visibilitychange", async () => {
       if (!isCameraModeActive) return;
-      await reportCameraVisibility();
+      publishCameraPresence();
       if (document.visibilityState === "visible") {
         await acquireWakeLock();
         await ensureLocalStreamAlive();
@@ -800,12 +1054,6 @@
       }
     }
 
-    async function ensureAuth() {
-      if (auth.currentUser) return auth.currentUser.uid;
-      const res = await signInAnonymously(auth);
-      return res.user.uid;
-    }
-
     function closePeerConnection() {
       clearAutoReconnectTimer();
       clearCheckingTimeout();
@@ -827,13 +1075,19 @@
 
     window.goHome = () => {
       isCameraModeActive = false;
+      isMonitorModeActive = false;
       activeMonitorCamera = null;
-      pairedCameraId = null;
       reconnectAttempt = 0;
-      clearAllListeners();
-      stopHeartbeat();
+      camActiveCallId = "";
+      camRemoteDescSet = false;
+      camRemoteCands = new Set();
+      camDiagTracker = null;
+      monDiagTracker = null;
+      stopPresenceTimer();
+      stopMonitorRerenderTimer();
       stopWakeLock();
       closePeerConnection();
+      disconnectMesh();
       if (talkTrack) {
         try { talkTrack.stop(); } catch (_) {}
         talkTrack = null;
@@ -854,7 +1108,6 @@
       document.getElementById("btnAudio").textContent = "Som: Mudo (Ouvir)";
       document.getElementById("btnTalk").textContent = "Falar: OFF";
       document.getElementById("liveCard").classList.add("hidden");
-      document.getElementById("pairCodeBox").classList.add("hidden");
       document.getElementById("screenHome").classList.remove("hidden");
       document.getElementById("screenCamera").classList.add("hidden");
       document.getElementById("screenMonitor").classList.add("hidden");
@@ -865,6 +1118,15 @@
     };
 
     // --- CAMERA MODE ---
+
+    function getOrCreateCameraId() {
+      let id = localStorage.getItem(STORAGE_KEYS.cameraId);
+      if (!id || !id.startsWith("cam_")) {
+        id = "cam_" + randomHex(4);
+        localStorage.setItem(STORAGE_KEYS.cameraId, id);
+      }
+      return id;
+    }
 
     async function refreshSwitchCameraButton() {
       try {
@@ -877,7 +1139,6 @@
     async function openLocalMedia(facingMode) {
       const preset = getSelectedQuality();
       try {
-        // Use ideal frameRate only (no hard max) so Android Camera2 pipelines do not stall
         return await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: facingMode },
@@ -888,7 +1149,6 @@
           audio: true
         });
       } catch (_) {
-        // Fallback for older devices/browsers that reject resolution/facingMode constraints
         return await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
       }
     }
@@ -901,7 +1161,6 @@
         if (!params.encodings || params.encodings.length === 0) {
           params.encodings = [{}];
         }
-        // Only cap maxBitrate (avoid maxFramerate which stalls some Android Chrome encoders)
         params.encodings[0].maxBitrate = preset.maxBitrate;
         await sender.setParameters(params);
       } catch (_) {}
@@ -948,91 +1207,83 @@
       return 100;
     }
 
-    function startHeartbeat(camUid) {
-      stopHeartbeat();
-      const beat = async () => {
-        try {
-          const batteryLevel = await readBatteryLevel();
-          await setDoc(doc(db, "cameras", camUid), {
-            online: true,
-            batteryLevel,
-            pageVisible: !document.hidden,
-            lastSeen: Date.now()
-          }, { merge: true });
-        } catch (_) {}
-      };
-      beat();
-      heartbeatTimer = setInterval(beat, 20_000);
+    async function publishCameraPresence() {
+      if (!isCameraModeActive || !mqttMesh || !activeCrypto || !camIdValue) return;
+      if (!mqttMesh.hasConnectedBroker()) return;
+      try {
+        const batteryLevel = await readBatteryLevel();
+        const name = (document.getElementById("camNameInput").value.trim() || "Sala").slice(0, 40);
+        await mqttMesh.publishEncrypted(`${activeCrypto.topicPrefix}/presence`, {
+          type: "presence",
+          camId: camIdValue,
+          name,
+          batteryLevel,
+          pageVisible: !document.hidden,
+          online: true
+        });
+      } catch (_) {}
     }
 
-    window.enterCameraMode = async () => {
-      clearAllListeners();
+    function startPresenceLoop() {
+      stopPresenceTimer();
+      publishCameraPresence();
+      presenceTimer = setInterval(publishCameraPresence, PRESENCE_INTERVAL_MS);
+    }
+
+    window.enterCameraMode = (opts = {}) => {
+      disconnectMesh();
+      stopPresenceTimer();
+      closePeerConnection();
+      isMonitorModeActive = false;
+
       document.getElementById("screenHome").classList.add("hidden");
+      document.getElementById("screenMonitor").classList.add("hidden");
       document.getElementById("screenCamera").classList.remove("hidden");
-      document.getElementById("resumeCard").classList.add("hidden");
-      document.getElementById("camStatus").textContent = "Verificando se esta câmera já foi pareada...";
-      document.getElementById("camDiag").textContent = "Sinal: aguardando oferta";
       setWakeLockStatus("");
       updateBadge("camIceBadge", "closed");
       document.getElementById("camIceBadge").textContent = "Aguardando";
+      document.getElementById("camDiag").textContent = `Brokers: ${lastBrokerStatus}\nSinal: aguardando oferta`;
 
-      try {
-        const uid = await ensureAuth();
-        const camSnap = await getDoc(doc(db, "cameras", uid));
-        if (camSnap.exists() && camSnap.data()?.ownerUid) {
-          const data = camSnap.data();
-          pairedCameraId = uid;
-          document.getElementById("camNameInput").value = data.name || "Sala";
-          document.getElementById("resumeTitle").textContent = `Câmera já pareada: ${data.name || "Sala"}`;
-          document.getElementById("resumeCard").classList.remove("hidden");
-          document.getElementById("camStatus").textContent = "Pronta para retomar ou parear com outro Monitor.";
-        } else {
-          document.getElementById("camStatus").textContent = "Digite o código do Monitor para parear esta câmera.";
-        }
-      } catch (err) {
-        document.getElementById("camStatus").textContent = "Erro ao conectar no Firebase: " + err.message;
+      const savedName = localStorage.getItem(STORAGE_KEYS.cameraName) || "Sala";
+      const savedKey = localStorage.getItem(STORAGE_KEYS.cameraKey) || "";
+      document.getElementById("camNameInput").value = savedName;
+      document.getElementById("pairKeyInput").value = savedKey;
+
+      if (savedKey) {
+        document.getElementById("resumeTitle").textContent = `Câmera já pareada: ${savedName}`;
+        document.getElementById("resumeCard").classList.remove("hidden");
+      } else {
+        document.getElementById("resumeCard").classList.add("hidden");
+      }
+
+      if (opts.fromPairLink) {
+        document.getElementById("camStatus").textContent = "Link de pareamento recebido! Toque em Iniciar Câmera.";
+      } else if (savedKey) {
+        document.getElementById("camStatus").textContent = "Pronta para retomar ou trocar a Chave da Casa.";
+      } else {
+        document.getElementById("camStatus").textContent = "Abra pelo Link de Pareamento do Monitor ou cole a Chave da Casa.";
       }
     };
 
     window.resumePairedCamera = async () => {
-      try {
-        const camUid = pairedCameraId || await ensureAuth();
-        pairedCameraId = camUid;
-        document.getElementById("camStatus").textContent = "Abrindo câmera e microfone...";
-        if (localStream) localStream.getTracks().forEach((t) => t.stop());
-        localStream = await openLocalMedia(currentFacingMode);
-        document.getElementById("localVideo").srcObject = localStream;
-        await refreshSwitchCameraButton();
-
-        isCameraModeActive = true;
-        await acquireWakeLock();
-        startHeartbeat(camUid);
-
-        const newName = document.getElementById("camNameInput").value.trim();
-        if (newName) {
-          await updateDoc(doc(db, "cameras", camUid), {
-            name: newName,
-            online: true,
-            pageVisible: !document.hidden,
-            lastSeen: Date.now()
-          }).catch(() => {});
-        }
-
-        document.getElementById("camStatus").textContent = "Câmera retomada! Aguardando Monitor conectar...";
-        listenForMonitorOffer(camUid);
-      } catch (err) {
-        document.getElementById("camStatus").textContent = "Erro ao retomar câmera: " + err.message;
-      }
+      const savedKey = localStorage.getItem(STORAGE_KEYS.cameraKey) || document.getElementById("pairKeyInput").value;
+      await startCameraWithKey(savedKey);
     };
 
     window.startCameraAndPair = async () => {
+      const rawKey = document.getElementById("pairKeyInput").value;
+      await startCameraWithKey(rawKey);
+    };
+
+    async function startCameraWithKey(rawKey) {
       try {
-        const code = document.getElementById("pairCodeInput").value.trim().toUpperCase();
-        const name = document.getElementById("camNameInput").value.trim() || "Câmera";
-        if (!code) {
-          alert("Digite o código de pareamento de 6 dígitos!");
-          return;
-        }
+        const formattedKey = formatSecretKey(rawKey);
+        const name = (document.getElementById("camNameInput").value.trim() || "Sala").slice(0, 40);
+        const diag = createDiagTracker("camDiag");
+        camDiagTracker = diag;
+
+        diag.setStep("Derivando chave AES-256...");
+        const cryptoMat = await deriveCryptoMaterial(formattedKey);
 
         document.getElementById("camStatus").textContent = "Abrindo câmera e microfone...";
         if (localStream) localStream.getTracks().forEach((t) => t.stop());
@@ -1040,36 +1291,198 @@
         document.getElementById("localVideo").srcObject = localStream;
         await refreshSwitchCameraButton();
 
-        const camUid = await ensureAuth();
-        const pairSnap = await getDoc(doc(db, "pairing_sessions", code));
-        if (!pairSnap.exists()) throw new Error("Código inválido");
-        const session = pairSnap.data();
-        if (Date.now() > session.expiresAt) throw new Error("Código expirado — gere outro no Monitor");
-
-        const batteryLevel = await readBatteryLevel();
-        await setDoc(doc(db, "cameras", camUid), {
-          id: camUid,
-          ownerUid: session.monitorUid,
-          name,
-          online: true,
-          batteryLevel,
-          pageVisible: !document.hidden,
-          lastSeen: Date.now()
-        });
-        await updateDoc(doc(db, "pairing_sessions", code), { claimedByCameraId: camUid });
-
-        pairedCameraId = camUid;
+        localStorage.setItem(STORAGE_KEYS.cameraKey, formattedKey);
+        localStorage.setItem(STORAGE_KEYS.cameraName, name);
+        document.getElementById("pairKeyInput").value = formattedKey;
         document.getElementById("resumeCard").classList.add("hidden");
-        isCameraModeActive = true;
-        await acquireWakeLock();
-        startHeartbeat(camUid);
 
-        document.getElementById("camStatus").textContent = "Pareado! Aguardando Monitor conectar...";
-        listenForMonitorOffer(camUid);
+        camIdValue = getOrCreateCameraId();
+        isCameraModeActive = true;
+        camActiveCallId = "";
+        camRemoteDescSet = false;
+        camRemoteCands = new Set();
+
+        await acquireWakeLock();
+        disconnectMesh();
+        activeCrypto = cryptoMat;
+
+        const ctrlTopic = `${cryptoMat.topicPrefix}/ctrl`;
+        const reqTopic = `${cryptoMat.topicPrefix}/sig/req/${camIdValue}`;
+        const ansTopic = `${cryptoMat.topicPrefix}/sig/ans/${camIdValue}`;
+
+        mqttMesh = createMqttMesh({
+          aesKey: cryptoMat.aesKey,
+          onBrokerStatusChange: (statusText) => {
+            updateBrokerUI(statusText);
+            if (isCameraModeActive && mqttMesh?.hasConnectedBroker()) {
+              publishCameraPresence();
+            }
+          },
+          onMessage: async (topic, msg) => {
+            if (!isCameraModeActive) return;
+            if (topic === ctrlTopic && msg.type === "ping") {
+              publishCameraPresence();
+              return;
+            }
+            if (topic === reqTopic) {
+              await handleCameraSignal(msg, ansTopic);
+            }
+          }
+        });
+
+        mqttMesh.subscribe(ctrlTopic);
+        mqttMesh.subscribe(reqTopic);
+
+        diag.setStep("Aguardando oferta...");
+        document.getElementById("camStatus").textContent = "Câmera ativa! Aguardando Monitor conectar...";
+        startPresenceLoop();
       } catch (err) {
         document.getElementById("camStatus").textContent = "Erro: " + err.message;
+        if (camDiagTracker) camDiagTracker.setError(err);
       }
-    };
+    }
+
+    async function handleCameraSignal(msg, ansTopic) {
+      if (!msg || !msg.callId) return;
+
+      if (msg.type === "mon_cands") {
+        if (msg.callId === camActiveCallId && pc && camRemoteDescSet && msg.monCandidates) {
+          await applyRemoteCandidates(pc, msg.monCandidates, camRemoteCands, camDiagTracker);
+        }
+        return;
+      }
+
+      if (msg.type !== "offer" || !msg.offer) return;
+      if (msg.callId === camActiveCallId) return;
+
+      // Ignore stale offers older than 60s
+      if (typeof msg.ts === "number" && Date.now() - msg.ts > 60_000) return;
+
+      camActiveCallId = msg.callId;
+      const thisCallId = msg.callId;
+      camRemoteDescSet = false;
+      camRemoteCands = new Set();
+
+      closePeerConnection();
+      const diag = createDiagTracker("camDiag");
+      camDiagTracker = diag;
+      diag.setStep("Oferta recebida");
+      updateBadge("camIceBadge", "checking");
+      document.getElementById("camStatus").textContent = "Conectando com o Monitor...";
+
+      let turnServers = [];
+      if (msg.turnIceServersJson) {
+        try {
+          turnServers = sanitizeIceServerList(JSON.parse(msg.turnIceServersJson));
+        } catch (_) {}
+      }
+      if (turnServers.length === 0) {
+        turnServers = await resolveCustomTurnServers();
+      }
+      if (camActiveCallId !== thisCallId || !isCameraModeActive) return;
+
+      const currentPc = new RTCPeerConnection(buildIceConfig(turnServers));
+      pc = currentPc;
+      const localCandidates = [];
+
+      currentPc.ontrack = (e) => {
+        if (pc !== currentPc) return;
+        if (e.track.kind === "audio") {
+          const speaker = document.getElementById("cameraSpeaker");
+          speaker.srcObject = e.streams[0] || new MediaStream([e.track]);
+          speaker.play().catch(() => {});
+        }
+      };
+
+      currentPc.oniceconnectionstatechange = () => {
+        if (pc !== currentPc) return;
+        diag.setIce(currentPc.iceConnectionState);
+        updateBadge("camIceBadge", currentPc.iceConnectionState);
+        if (currentPc.iceConnectionState === "connected" || currentPc.iceConnectionState === "completed") {
+          document.getElementById("camStatus").textContent = "Transmitindo ao vivo para o Monitor!";
+        } else if (currentPc.iceConnectionState === "disconnected") {
+          document.getElementById("camStatus").textContent = "Conexão oscilando — aguardando Monitor reconectar...";
+        } else if (currentPc.iceConnectionState === "failed") {
+          document.getElementById("camStatus").textContent = "Falha de rede P2P. Se estiver no 4G/5G ou Wi-Fi bloqueado, configure um servidor TURN.";
+        }
+      };
+
+      currentPc.onconnectionstatechange = () => {
+        if (pc !== currentPc) return;
+        diag.setDtls(currentPc.connectionState);
+      };
+
+      currentPc.onicecandidate = (e) => {
+        if (e.candidate && pc === currentPc && camActiveCallId === thisCallId) {
+          localCandidates.push(e.candidate.toJSON());
+          diag.addLocal(e.candidate.candidate);
+        }
+      };
+
+      try {
+        await ensureLocalStreamAlive();
+
+        // 1. Set remote offer FIRST
+        await currentPc.setRemoteDescription({ type: "offer", sdp: msg.offer });
+        if (pc !== currentPc) return;
+        camRemoteDescSet = true;
+
+        // 2. Apply bundled monitor candidates
+        if (msg.monCandidates) {
+          await applyRemoteCandidates(currentPc, msg.monCandidates, camRemoteCands, diag);
+        }
+
+        // 3. Attach local tracks with standard addTrack
+        if (localStream) {
+          localStream.getTracks().forEach((track) => {
+            const sender = currentPc.addTrack(track, localStream);
+            if (track.kind === "video") cameraVideoSender = sender;
+          });
+        }
+
+        if (pc !== currentPc) return;
+
+        // 4. Create SDP answer and gather initial ICE bundle
+        const answer = await currentPc.createAnswer();
+        await currentPc.setLocalDescription(answer);
+        diag.setStep("Reunindo rede...");
+        await waitForIceGathering(currentPc, ICE_GATHER_WAIT_MS);
+        if (pc !== currentPc) return;
+
+        const countBeforeSend = localCandidates.length;
+        const sentCount = await mqttMesh.publishEncrypted(ansTopic, {
+          type: "answer",
+          callId: thisCallId,
+          answer: answer.sdp,
+          camCandidates: packCandidates(localCandidates)
+        });
+        if (pc !== currentPc) return;
+        diag.setStep(`Resposta enviada (${sentCount}b)`);
+
+        // 5. Apply bitrate cap AFTER setLocalDescription(answer)
+        if (cameraVideoSender) {
+          await applyVideoQualityCap(cameraVideoSender);
+        }
+
+        // 6. One late-candidate flush 2s later if additional candidates gathered
+        const flushTimer = setTimeout(async () => {
+          if (pc !== currentPc || camActiveCallId !== thisCallId || !mqttMesh) return;
+          if (localCandidates.length > countBeforeSend) {
+            try {
+              await mqttMesh.publishEncrypted(ansTopic, {
+                type: "cam_cands",
+                callId: thisCallId,
+                camCandidates: packCandidates(localCandidates)
+              });
+            } catch (_) {}
+          }
+        }, LATE_CAND_FLUSH_MS);
+        perCallCleanups.push(() => clearTimeout(flushTimer));
+      } catch (err) {
+        diag.setError(err);
+        document.getElementById("camStatus").textContent = "Erro na sinalização WebRTC: " + err.message;
+      }
+    }
 
     window.switchCamera = async () => {
       if (!isCameraModeActive) return;
@@ -1100,182 +1513,230 @@
       }
     };
 
-    function listenForMonitorOffer(camUid) {
-      clearCallListeners();
-      const sessionDoc = doc(db, "cameras", camUid, "webrtc", "session");
-      let activeCallId = "";
-      let activeRemoteDescSet = false;
-      let activeRemoteCands = new Set();
-      let activeCamDiag = null;
+    // --- MONITOR MODE ---
 
-      async function handleSessionData(data) {
-        if (!isCameraModeActive || !data || !data.offer || !data.callId) return;
-
-        // Apply late monCandidates updates arriving for the currently active call
-        if (data.callId === activeCallId) {
-          if (pc && activeRemoteDescSet && data.monCandidates) {
-            await applyRemoteCandidates(pc, data.monCandidates, activeRemoteCands, activeCamDiag);
+    function loadSavedMonitorCameras() {
+      latestCamerasMap = new Map();
+      try {
+        const raw = localStorage.getItem(STORAGE_KEYS.monitorCams);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          for (const [id, cam] of Object.entries(parsed)) {
+            if (cam && id) latestCamerasMap.set(id, cam);
           }
-          return;
         }
-
-        // Stale-offer guard: if Camera just opened/resumed and doc already has an answer, skip it
-        if (data.answer && !activeCallId) {
-          activeCallId = data.callId;
-          return;
-        }
-
-        // Set synchronously BEFORE any await so onSnapshot + REST poll never duplicate this call
-        activeCallId = data.callId;
-        const thisCallId = data.callId;
-        activeRemoteDescSet = false;
-        activeRemoteCands = new Set();
-
-        closePeerConnection();
-        const diag = createDiagTracker("camDiag");
-        activeCamDiag = diag;
-        diag.setStep("Oferta recebida");
-        updateBadge("camIceBadge", "checking");
-        document.getElementById("camStatus").textContent = "Conectando com o Monitor...";
-
-        // Parse TURN servers forwarded by the Monitor (if any), else check local config
-        let turnServers = [];
-        if (data.turnIceServersJson) {
-          try {
-            turnServers = sanitizeIceServerList(JSON.parse(data.turnIceServersJson));
-          } catch (_) {}
-        }
-        if (turnServers.length === 0) {
-          turnServers = await resolveCustomTurnServers();
-        }
-        if (activeCallId !== thisCallId || !isCameraModeActive) return;
-
-        const currentPc = new RTCPeerConnection(buildIceConfig(turnServers));
-        pc = currentPc;
-        const localCandidates = [];
-
-        currentPc.ontrack = (e) => {
-          if (pc !== currentPc) return;
-          if (e.track.kind === "audio") {
-            const speaker = document.getElementById("cameraSpeaker");
-            speaker.srcObject = e.streams[0] || new MediaStream([e.track]);
-            speaker.play().catch(() => {});
-          }
-        };
-
-        currentPc.oniceconnectionstatechange = () => {
-          if (pc !== currentPc) return;
-          diag.setIce(currentPc.iceConnectionState);
-          updateBadge("camIceBadge", currentPc.iceConnectionState);
-          if (currentPc.iceConnectionState === "connected" || currentPc.iceConnectionState === "completed") {
-            document.getElementById("camStatus").textContent = "Transmitindo ao vivo para o Monitor!";
-          } else if (currentPc.iceConnectionState === "disconnected") {
-            document.getElementById("camStatus").textContent = "Conexão oscilando — aguardando Monitor reconectar...";
-          } else if (currentPc.iceConnectionState === "failed") {
-            document.getElementById("camStatus").textContent = "Falha de rede P2P. Se estiver no 4G/5G ou Wi-Fi bloqueado, configure um servidor TURN.";
-          }
-        };
-
-        currentPc.onconnectionstatechange = () => {
-          if (pc !== currentPc) return;
-          diag.setDtls(currentPc.connectionState);
-        };
-
-        currentPc.onicecandidate = (e) => {
-          if (e.candidate && pc === currentPc && activeCallId === thisCallId) {
-            localCandidates.push(e.candidate.toJSON());
-            diag.addLocal(e.candidate.candidate);
-          }
-        };
-
-        try {
-          await ensureLocalStreamAlive();
-
-          // 1. Set remote offer FIRST
-          await currentPc.setRemoteDescription({ type: "offer", sdp: data.offer });
-          if (pc !== currentPc) return;
-          activeRemoteDescSet = true;
-
-          // 2. Apply bundled monitor candidates
-          if (data.monCandidates) {
-            await applyRemoteCandidates(currentPc, data.monCandidates, activeRemoteCands, diag);
-          }
-
-          // 3. Attach local tracks with standard addTrack
-          if (localStream) {
-            localStream.getTracks().forEach((track) => {
-              const sender = currentPc.addTrack(track, localStream);
-              if (track.kind === "video") cameraVideoSender = sender;
-            });
-          }
-
-          if (pc !== currentPc) return;
-
-          // 4. Create SDP answer and gather initial ICE bundle (1 write instead of ~14 addDoc writes)
-          const answer = await currentPc.createAnswer();
-          await currentPc.setLocalDescription(answer);
-          diag.setStep("Reunindo rede...");
-          await waitForIceGathering(currentPc, ICE_GATHER_WAIT_MS);
-          if (pc !== currentPc) return;
-
-          const countBeforeSend = localCandidates.length;
-          const answerPayload = {
-            callId: thisCallId,
-            answer: answer.sdp,
-            camCandidates: packCandidates(localCandidates),
-            updatedAt: Date.now()
-          };
-          const via = await writeSessionReliable(camUid, answerPayload, true, diag);
-          if (pc !== currentPc) return;
-          diag.setStep(`Resposta enviada (${via})`);
-
-          // 5. Apply bitrate cap AFTER setLocalDescription(answer)
-          if (cameraVideoSender) {
-            await applyVideoQualityCap(cameraVideoSender);
-          }
-
-          // 6. One late-candidate flush 2s later if additional candidates gathered
-          const flushTimer = setTimeout(async () => {
-            if (pc !== currentPc || activeCallId !== thisCallId) return;
-            if (localCandidates.length > countBeforeSend) {
-              try {
-                await writeSessionReliable(camUid, {
-                  callId: thisCallId,
-                  camCandidates: packCandidates(localCandidates),
-                  updatedAt: Date.now()
-                }, true, diag);
-              } catch (_) {}
-            }
-          }, LATE_CAND_FLUSH_MS);
-          perCallCleanups.push(() => clearTimeout(flushTimer));
-        } catch (err) {
-          diag.setError(err);
-          document.getElementById("camStatus").textContent = "Erro na sinalização WebRTC: " + err.message;
-        }
-      }
-
-      const sessionUnsub = onSnapshot(
-        sessionDoc,
-        (snap) => { handleSessionData(snap.data()); },
-        (err) => {
-          const diagEl = document.getElementById("camDiag");
-          if (diagEl) diagEl.textContent = "Erro Firestore oferta: " + (err.message || err);
-        }
-      );
-      callUnsubs.push(sessionUnsub);
-
-      // REST fallback poll (3s) so Camera still receives offers even if WebChannel stalls
-      const pollId = setInterval(async () => {
-        if (!isCameraModeActive) return;
-        try {
-          const data = await readSessionRest(camUid);
-          if (data) await handleSessionData(data);
-        } catch (_) {}
-      }, 3000);
-      callUnsubs.push(() => clearInterval(pollId));
+      } catch (_) {}
     }
 
-    // --- MONITOR MODE ---
+    function saveMonitorCameras() {
+      try {
+        const obj = {};
+        latestCamerasMap.forEach((v, k) => { obj[k] = v; });
+        localStorage.setItem(STORAGE_KEYS.monitorCams, JSON.stringify(obj));
+      } catch (_) {}
+    }
+
+    function renderCamerasList() {
+      const listEl = document.getElementById("camerasList");
+      if (!listEl) return;
+      if (latestCamerasMap.size === 0) {
+        listEl.innerHTML = "Nenhuma câmera pareada ainda. Envie o Link de Pareamento acima para o celular antigo.";
+        return;
+      }
+      listEl.innerHTML = "";
+      const now = Date.now();
+      const sorted = Array.from(latestCamerasMap.values()).sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
+
+      sorted.forEach((cam) => {
+        const camId = cam.id;
+        const camName = cam.name || "Câmera";
+        const battery = typeof cam.batteryLevel === "number" ? ` • Bateria ${cam.batteryLevel}%` : "";
+        const isOnline = cam.lastSeen && (now - cam.lastSeen) < CAMERA_ONLINE_TTL_MS;
+        const screenNote = isOnline && cam.pageVisible === false ? " • Tela apagada / 2º plano" : "";
+
+        const item = document.createElement("div");
+        item.className = "row cam-item";
+
+        const info = document.createElement("div");
+        const strong = document.createElement("strong");
+        strong.textContent = camName;
+        const br = document.createElement("br");
+        const meta = document.createElement("span");
+        meta.style.fontSize = "0.8rem";
+        meta.style.color = (isOnline && cam.pageVisible === false) ? "#fcd34d" : isOnline ? "#86efac" : "var(--muted)";
+        meta.textContent = (isOnline ? "Online" : "Offline") + battery + screenNote;
+        info.append(strong, br, meta);
+
+        const actions = document.createElement("div");
+        actions.className = "row";
+
+        const btnWatch = document.createElement("button");
+        btnWatch.className = "small";
+        btnWatch.textContent = "Assistir";
+        btnWatch.addEventListener("click", () => window.watchCamera(camId, camName, false));
+
+        actions.append(btnWatch);
+        item.append(info, actions);
+        listEl.appendChild(item);
+      });
+
+      if (activeMonitorCamera && latestCamerasMap.has(activeMonitorCamera.id)) {
+        const camData = latestCamerasMap.get(activeMonitorCamera.id);
+        const isOnline = camData.lastSeen && (now - camData.lastSeen) < CAMERA_ONLINE_TTL_MS;
+        if (isOnline && camData.pageVisible === false) {
+          setLiveHint(CAMERA_HIDDEN_WARN, true);
+        } else if (!autoReconnectTimer && pc && (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed")) {
+          setLiveHint(DEFAULT_LIVE_HINT, false);
+        }
+      }
+    }
+
+    function getOrCreateMonitorKey() {
+      let key = localStorage.getItem(STORAGE_KEYS.monitorKey);
+      if (!key || normalizeSecret(key).length < 6) {
+        key = generateSecretKey();
+        localStorage.setItem(STORAGE_KEYS.monitorKey, key);
+      }
+      return formatSecretKey(key);
+    }
+
+    async function connectMonitorMesh(key) {
+      disconnectMesh();
+      const cryptoMat = await deriveCryptoMaterial(key);
+      activeCrypto = cryptoMat;
+
+      const ctrlTopic = `${cryptoMat.topicPrefix}/ctrl`;
+      const presenceTopic = `${cryptoMat.topicPrefix}/presence`;
+
+      mqttMesh = createMqttMesh({
+        aesKey: cryptoMat.aesKey,
+        onBrokerStatusChange: (statusText) => {
+          updateBrokerUI(statusText);
+          if (isMonitorModeActive && mqttMesh?.hasConnectedBroker()) {
+            document.getElementById("monStatus").textContent = "Canal cifrado AES-256 conectado!";
+          }
+        },
+        onMessage: async (topic, msg) => {
+          if (!isMonitorModeActive) return;
+          if (topic === presenceTopic && msg.type === "presence" && msg.camId) {
+            latestCamerasMap.set(msg.camId, {
+              id: String(msg.camId),
+              name: String(msg.name || "Câmera").slice(0, 40),
+              batteryLevel: typeof msg.batteryLevel === "number" ? msg.batteryLevel : undefined,
+              pageVisible: msg.pageVisible !== false,
+              lastSeen: Date.now()
+            });
+            saveMonitorCameras();
+            renderCamerasList();
+            return;
+          }
+          if (monActiveTopic && topic === monActiveTopic && monActiveHandler) {
+            await monActiveHandler(msg);
+          }
+        }
+      });
+
+      mqttMesh.subscribe(presenceTopic);
+      if (monActiveTopic) {
+        mqttMesh.subscribe(monActiveTopic);
+      }
+
+      // Announce ping so online cameras answer right away
+      mqttMesh.publishEncrypted(ctrlTopic, { type: "ping" }).catch(() => {});
+    }
+
+    window.enterMonitorMode = async () => {
+      disconnectMesh();
+      stopPresenceTimer();
+      stopMonitorRerenderTimer();
+      closePeerConnection();
+      isCameraModeActive = false;
+      isMonitorModeActive = true;
+
+      document.getElementById("screenHome").classList.add("hidden");
+      document.getElementById("screenCamera").classList.add("hidden");
+      document.getElementById("screenMonitor").classList.remove("hidden");
+      document.getElementById("monStatus").textContent = "Conectando aos brokers MQTT WSS...";
+      document.getElementById("pairActionMsg").textContent =
+        "Envie o Link de Pareamento para o celular antigo (ex: seu próprio WhatsApp) e abra lá para conectar em 1 toque.";
+      document.getElementById("pairActionMsg").className = "hint";
+
+      monHouseKey = getOrCreateMonitorKey();
+      document.getElementById("houseKeyDisplay").textContent = monHouseKey;
+
+      loadSavedMonitorCameras();
+      renderCamerasList();
+
+      try {
+        await connectMonitorMesh(monHouseKey);
+        monitorRerenderTimer = setInterval(renderCamerasList, MONITOR_RERENDER_MS);
+      } catch (err) {
+        document.getElementById("monStatus").textContent = "Erro: " + err.message;
+      }
+    };
+
+    window.pingCameras = async () => {
+      if (!mqttMesh || !activeCrypto) return;
+      try {
+        await mqttMesh.publishEncrypted(`${activeCrypto.topicPrefix}/ctrl`, { type: "ping" });
+        document.getElementById("monStatus").textContent = "Atualização solicitada às câmeras...";
+      } catch (err) {
+        document.getElementById("monStatus").textContent = "Erro ao atualizar: " + err.message;
+      }
+    };
+
+    window.copyPairingLink = async () => {
+      const key = monHouseKey || getOrCreateMonitorKey();
+      const baseUrl = `${window.location.origin}${window.location.pathname}`;
+      const link = `${baseUrl}#pair=${encodeURIComponent(key)}`;
+      const ok = await copyText(link);
+      const msg = document.getElementById("pairActionMsg");
+      if (ok) {
+        msg.textContent = "Link de Pareamento copiado! Cole no WhatsApp ou abra direto no celular Câmera.";
+        msg.className = "hint ok-text";
+      } else {
+        prompt("Copie o Link de Pareamento:", link);
+      }
+    };
+
+    window.copyHouseKey = async () => {
+      const key = monHouseKey || getOrCreateMonitorKey();
+      const ok = await copyText(key);
+      const msg = document.getElementById("pairActionMsg");
+      if (ok) {
+        msg.textContent = `Chave ${key} copiada!`;
+        msg.className = "hint ok-text";
+      } else {
+        prompt("Copie a Chave da Casa:", key);
+      }
+    };
+
+    window.rotateHouseKey = async () => {
+      if (!confirm("Gerar uma nova Chave da Casa? As câmeras antigas perderão acesso até você pareá-las novamente.")) {
+        return;
+      }
+      closePeerConnection();
+      activeMonitorCamera = null;
+      document.getElementById("liveCard").classList.add("hidden");
+
+      monHouseKey = generateSecretKey();
+      localStorage.setItem(STORAGE_KEYS.monitorKey, monHouseKey);
+      latestCamerasMap = new Map();
+      saveMonitorCameras();
+      renderCamerasList();
+      document.getElementById("houseKeyDisplay").textContent = monHouseKey;
+
+      const msg = document.getElementById("pairActionMsg");
+      msg.textContent = "Nova chave gerada! Envie o novo Link de Pareamento para as câmeras.";
+      msg.className = "hint warn-text";
+
+      try {
+        await connectMonitorMesh(monHouseKey);
+      } catch (err) {
+        document.getElementById("monStatus").textContent = "Erro: " + err.message;
+      }
+    };
 
     function scheduleAutoReconnect(camId, camName, delayMs, reasonText) {
       if (!activeMonitorCamera || activeMonitorCamera.id !== camId) return;
@@ -1387,93 +1848,6 @@
       }, 3000);
     }
 
-    window.enterMonitorMode = async () => {
-      clearAllListeners();
-      document.getElementById("screenHome").classList.add("hidden");
-      document.getElementById("screenMonitor").classList.remove("hidden");
-      document.getElementById("monStatus").textContent = "Conectando ao Firebase...";
-
-      try {
-        const uid = await ensureAuth();
-        document.getElementById("monStatus").textContent = "Conectado • Aguardando câmeras";
-
-        const q = query(collection(db, "cameras"), where("ownerUid", "==", uid));
-        monitorRosterUnsub = onSnapshot(q, (snap) => {
-          const listEl = document.getElementById("camerasList");
-          latestCamerasMap = new Map();
-          if (snap.empty) {
-            listEl.innerHTML = "Nenhuma câmera pareada ainda.";
-            return;
-          }
-          listEl.innerHTML = "";
-          snap.forEach((d) => {
-            const cam = d.data();
-            const camId = cam.id || d.id;
-            const camName = cam.name || "Câmera";
-            latestCamerasMap.set(camId, cam);
-
-            const battery = typeof cam.batteryLevel === "number" ? ` • Bateria ${cam.batteryLevel}%` : "";
-            const isRecent = cam.online && (!cam.lastSeen || (Date.now() - cam.lastSeen) < 3 * 60 * 1000);
-            const screenNote = cam.pageVisible === false ? " • Tela apagada / 2º plano" : "";
-
-            const item = document.createElement("div");
-            item.className = "row cam-item";
-
-            const info = document.createElement("div");
-            const strong = document.createElement("strong");
-            strong.textContent = camName;
-            const br = document.createElement("br");
-            const meta = document.createElement("span");
-            meta.style.fontSize = "0.8rem";
-            meta.style.color = cam.pageVisible === false ? "#fcd34d" : "var(--muted)";
-            meta.textContent = (isRecent ? "Online" : "Offline") + battery + screenNote;
-            info.append(strong, br, meta);
-
-            const btn = document.createElement("button");
-            btn.className = "small";
-            btn.textContent = "Assistir";
-            btn.addEventListener("click", () => window.watchCamera(camId, camName, false));
-
-            item.append(info, btn);
-            listEl.appendChild(item);
-          });
-
-          if (activeMonitorCamera && latestCamerasMap.has(activeMonitorCamera.id)) {
-            const camData = latestCamerasMap.get(activeMonitorCamera.id);
-            if (camData.pageVisible === false) {
-              setLiveHint(CAMERA_HIDDEN_WARN, true);
-            } else if (!autoReconnectTimer && pc && (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed")) {
-              setLiveHint(DEFAULT_LIVE_HINT, false);
-            }
-          }
-        }, (err) => {
-          document.getElementById("monStatus").textContent = "Erro Firestore câmeras: " + (err.message || err);
-        });
-      } catch (err) {
-        document.getElementById("monStatus").textContent = "Erro ao conectar no Firebase: " + err.message;
-      }
-    };
-
-    window.generatePairingCode = async () => {
-      try {
-        const uid = await ensureAuth();
-        const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        let code = "";
-        for (let i = 0; i < 6; i++) {
-          code += chars[Math.floor(Math.random() * chars.length)];
-        }
-        await setDoc(doc(db, "pairing_sessions", code), {
-          code,
-          monitorUid: uid,
-          expiresAt: Date.now() + 5 * 60 * 1000
-        });
-        document.getElementById("generatedCode").textContent = code;
-        document.getElementById("pairCodeBox").classList.remove("hidden");
-      } catch (err) {
-        alert("Erro ao gerar código: " + err.message);
-      }
-    };
-
     window.unlockLocalNetwork = async () => {
       const btn = document.getElementById("btnUnlockLan");
       try {
@@ -1494,7 +1868,6 @@
         reconnectAttempt = 0;
       }
       activeMonitorCamera = { id: camId, name: camName };
-      clearCallListeners();
       closePeerConnection();
 
       if (talkTrack) {
@@ -1510,7 +1883,14 @@
       updateBadge("iceBadge", "checking");
 
       const diag = createDiagTracker("liveDiag");
+      monDiagTracker = diag;
       diag.setStep("Criando oferta...");
+
+      if (!mqttMesh || !activeCrypto) {
+        diag.setError("Canal MQTT não inicializado.");
+        updateBadge("iceBadge", "failed");
+        return;
+      }
 
       const remoteVideo = document.getElementById("remoteVideo");
       remoteVideo.muted = true;
@@ -1523,13 +1903,39 @@
 
       const currentPc = new RTCPeerConnection(buildIceConfig(customTurn));
       pc = currentPc;
-      const callId = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const callId = `${Date.now()}_${randomHex(3)}`;
       const localCandidates = [];
       const appliedRemoteCands = new Set();
       let remoteDescSet = false;
       let offerSent = false;
       let answerReceived = false;
-      let answerAppliedAt = 0;
+
+      const reqTopic = `${activeCrypto.topicPrefix}/sig/req/${camId}`;
+      const ansTopic = `${activeCrypto.topicPrefix}/sig/ans/${camId}`;
+
+      if (monActiveTopic && monActiveTopic !== ansTopic) {
+        mqttMesh.unsubscribe(monActiveTopic);
+      }
+      monActiveTopic = ansTopic;
+
+      monActiveHandler = async (msg) => {
+        if (pc !== currentPc || !msg || msg.callId !== callId) return;
+        if (msg.type === "answer" && msg.answer && !remoteDescSet) {
+          answerReceived = true;
+          diag.setStep("Resposta recebida");
+          try {
+            await currentPc.setRemoteDescription({ type: "answer", sdp: msg.answer });
+            remoteDescSet = true;
+          } catch (err) {
+            diag.setError("setRemoteDesc: " + (err.message || err));
+            return;
+          }
+        }
+        if (remoteDescSet && msg.camCandidates) {
+          await applyRemoteCandidates(currentPc, msg.camCandidates, appliedRemoteCands, diag);
+        }
+      };
+      mqttMesh.subscribe(ansTopic);
 
       currentPc.ontrack = (e) => {
         if (pc !== currentPc) return;
@@ -1584,10 +1990,10 @@
         if (state === "new" || state === "checking") {
           const tip = !lanUnlocked ? ' Tente tocar em "Otimizar Wi-Fi local".' : "";
           const reason = !offerSent
-            ? "Firestore demorou para confirmar a oferta (verifique a conexão)."
+            ? "Brokers MQTT demoraram para enviar a oferta (verifique a internet)."
             : answerReceived
               ? `Resposta chegou, mas o roteador/Wi-Fi está bloqueando P2P.${tip}`
-              : `Câmera ainda não respondeu à oferta.${tip}`;
+              : `Câmera ainda não respondeu à oferta (confira se está aberta e online).${tip}`;
           scheduleAutoReconnect(camId, camName, 3000, reason);
         }
       }, CHECKING_TIMEOUT_MS);
@@ -1601,28 +2007,8 @@
         }
       };
 
-      // Receive video + two-way audio (sendrecv ready for replaceTrack talk-back)
       currentPc.addTransceiver("video", { direction: "recvonly" });
       audioTransceiver = currentPc.addTransceiver("audio", { direction: "sendrecv" });
-
-      async function handleAnswerData(data) {
-        if (pc !== currentPc || !data || data.callId !== callId) return;
-        if (data.answer && !remoteDescSet) {
-          answerReceived = true;
-          diag.setStep("Resposta recebida");
-          try {
-            await currentPc.setRemoteDescription({ type: "answer", sdp: data.answer });
-            remoteDescSet = true;
-            answerAppliedAt = Date.now();
-          } catch (err) {
-            diag.setError("setRemoteDesc: " + (err.message || err));
-            return;
-          }
-        }
-        if (remoteDescSet && data.camCandidates) {
-          await applyRemoteCandidates(currentPc, data.camCandidates, appliedRemoteCands, diag);
-        }
-      }
 
       try {
         const offer = await currentPc.createOffer();
@@ -1631,70 +2017,36 @@
         await waitForIceGathering(currentPc, ICE_GATHER_WAIT_MS);
         if (pc !== currentPc) return;
 
-        const sessionDoc = doc(db, "cameras", camId, "webrtc", "session");
         const countBeforeSend = localCandidates.length;
         const offerPayload = {
+          type: "offer",
           callId,
           offer: offer.sdp,
           monCandidates: packCandidates(localCandidates),
-          updatedAt: Date.now(),
           ...(customTurn.length ? { turnIceServersJson: JSON.stringify(customTurn) } : {})
         };
 
-        diag.setStep("Enviando oferta...");
-        // Write WITHOUT merge so any previous answer & camCandidates are cleared
-        const via = await writeSessionReliable(camId, offerPayload, false, diag);
+        diag.setStep("Enviando oferta (MQTT)...");
+        const sentCount = await mqttMesh.publishEncrypted(reqTopic, offerPayload);
         if (pc !== currentPc) return;
         offerSent = true;
         if (!answerReceived) {
-          diag.setStep(`Oferta enviada (${via})`);
+          diag.setStep(`Oferta enviada (${sentCount}b)`);
         }
 
-        // One late-candidate flush 2s later if additional candidates gathered
         const flushTimer = setTimeout(async () => {
-          if (pc !== currentPc) return;
+          if (pc !== currentPc || !mqttMesh) return;
           if (localCandidates.length > countBeforeSend) {
             try {
-              await writeSessionReliable(camId, {
+              await mqttMesh.publishEncrypted(reqTopic, {
+                type: "mon_cands",
                 callId,
-                monCandidates: packCandidates(localCandidates),
-                updatedAt: Date.now()
-              }, true, diag);
+                monCandidates: packCandidates(localCandidates)
+              });
             } catch (_) {}
           }
         }, LATE_CAND_FLUSH_MS);
-        callUnsubs.push(() => clearTimeout(flushTimer));
-
-        const answerUnsub = onSnapshot(
-          sessionDoc,
-          (snap) => { handleAnswerData(snap.data()); },
-          (err) => { diag.setError("onSnap answer: " + (err.message || err)); }
-        );
-        callUnsubs.push(answerUnsub);
-
-        // REST fallback poll (2.5s) stops automatically once connected or after late candidates settle
-        const pollId = setInterval(async () => {
-          if (pc !== currentPc) {
-            clearInterval(pollId);
-            return;
-          }
-          const iceState = currentPc.iceConnectionState;
-          if (
-            iceState === "connected" ||
-            iceState === "completed" ||
-            (answerAppliedAt > 0 && Date.now() - answerAppliedAt > 10_000)
-          ) {
-            clearInterval(pollId);
-            return;
-          }
-          try {
-            const data = await readSessionRest(camId);
-            if (data) await handleAnswerData(data);
-          } catch (err) {
-            diag.setError(err);
-          }
-        }, 2500);
-        callUnsubs.push(() => clearInterval(pollId));
+        perCallCleanups.push(() => clearTimeout(flushTimer));
       } catch (err) {
         clearCheckingTimeout();
         diag.setError(err);
@@ -1769,6 +2121,31 @@
         document.getElementById("recStatus").textContent = "Gravação não suportada neste navegador: " + err.message;
       }
     };
+
+    // --- Hash-link auto-pairing on load (#pair=XXXX-XXXX-XXXX-XXXX) ---
+
+    (function checkAutoPairLink() {
+      const hash = window.location.hash || "";
+      if (hash.startsWith("#pair=")) {
+        let raw = "";
+        try {
+          raw = decodeURIComponent(hash.slice(6));
+        } catch (_) {
+          raw = hash.slice(6);
+        }
+        const formatted = formatSecretKey(raw);
+        if (normalizeSecret(formatted).length >= 6) {
+          localStorage.setItem(STORAGE_KEYS.cameraKey, formatted);
+          try {
+            history.replaceState(null, "", window.location.pathname + window.location.search);
+          } catch (_) {}
+          window.enterCameraMode({ fromPairLink: true });
+        }
+      }
+    })();
+
+    // Expose version marker for quick checks
+    window.__SENTINELA_VERSION__ = APP_VERSION;
   </script>
 </body>
 </html>
