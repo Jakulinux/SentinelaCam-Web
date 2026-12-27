@@ -1,0 +1,911 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>SentinelaCam — Câmera de Segurança</title>
+  <link rel="manifest" href="./manifest.json" />
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --danger: #ef4444;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --border: #334155;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; }
+    .container { max-width: 540px; margin: 0 auto; padding: 20px; width: 100%; }
+    h1 { margin: 0 0 6px; font-size: 1.5rem; }
+    p.sub { margin: 0 0 18px; color: var(--muted); font-size: 0.92rem; line-height: 1.4; }
+    .card { background: var(--card); border-radius: 14px; padding: 16px; margin-bottom: 14px; border: 1px solid rgba(148,163,184,0.1); }
+    button {
+      width: 100%; padding: 13px 16px; border: none; border-radius: 10px; font-size: 0.98rem;
+      font-weight: 600; cursor: pointer; background: var(--primary); color: #fff; margin-top: 8px;
+      transition: opacity 0.15s ease;
+    }
+    button:active { opacity: 0.85; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.secondary { background: #334155; }
+    button.success { background: #16a34a; }
+    button.danger { background: var(--danger); }
+    button.small { padding: 8px 12px; font-size: 0.84rem; width: auto; margin-top: 0; }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin-top: 10px; }
+    label:first-child { margin-top: 0; }
+    input {
+      width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border);
+      background: #0f172a; color: var(--text); font-size: 0.98rem; margin-top: 6px;
+    }
+    video { width: 100%; border-radius: 12px; background: #000; max-height: 360px; object-fit: cover; display: block; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .wrap { flex-wrap: wrap; }
+    .btn-group { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; white-space: nowrap; }
+    .badge.on { background: rgba(34,197,94,0.2); color: var(--ok); }
+    .badge.warn { background: rgba(245,158,11,0.2); color: var(--warn); }
+    .badge.err { background: rgba(239,68,68,0.2); color: #fca5a5; }
+    .badge.off { background: rgba(148,163,184,0.2); color: var(--muted); }
+    .hidden { display: none !important; }
+    .hint { font-size: 0.8rem; color: var(--muted); line-height: 1.4; margin-top: 8px; }
+    .cam-item { padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .cam-item:last-child { border-bottom: none; padding-bottom: 0; }
+    details summary { cursor: pointer; font-weight: 600; font-size: 0.92rem; color: var(--muted); user-select: none; }
+    details[open] summary { margin-bottom: 10px; color: var(--text); }
+    #blackOverlay {
+      position: fixed; inset: 0; background: #000; z-index: 9999;
+      display: flex; align-items: center; justify-content: center; text-align: center;
+      padding: 24px; color: #1e293b; font-size: 0.88rem; user-select: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="blackOverlay" class="hidden" onclick="toggleBlackScreen(false)">
+    Modo Tela Preta ativo<br />Toque na tela para voltar
+  </div>
+
+  <!-- HOME -->
+  <div id="screenHome" class="container">
+    <h1>SentinelaCam</h1>
+    <p class="sub">Câmera de segurança gratuita no navegador (WebRTC P2P + Firebase)</p>
+    <div class="card">
+      <button onclick="enterCameraMode()">Modo Câmera (Celular Antigo)</button>
+      <button class="secondary" onclick="enterMonitorMode()">Modo Monitor (Assistir Câmeras)</button>
+      <p class="hint">
+        Abra este mesmo link nos dois celulares. Cada câmera só aceita conexão do Monitor pareado com o código de 6 dígitos.
+      </p>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>Servidor TURN opcional (redes 4G/5G restritas)</summary>
+        <p class="hint" style="margin-top:0;">
+          Na maioria dos Wi-Fi a conexão direta funciona sem TURN. Preencha apenas se o vídeo ficar em "Falha de rede" no 4G/5G. Os dados ficam salvos só neste aparelho.
+        </p>
+        <label for="turnUrlInput">URL TURN (ex: turn:global.relay.metered.ca:80)</label>
+        <input id="turnUrlInput" placeholder="turn:seu-servidor:3478" />
+        <label for="turnUserInput">Usuário TURN</label>
+        <input id="turnUserInput" placeholder="seu-usuario" />
+        <label for="turnCredInput">Credencial / Senha TURN</label>
+        <input id="turnCredInput" type="password" placeholder="sua-senha" />
+        <div class="btn-group">
+          <button class="small" onclick="saveTurnConfig()">Salvar TURN</button>
+          <button class="secondary small" onclick="clearTurnConfig()">Limpar</button>
+        </div>
+        <div id="turnSaveMsg" class="hint"></div>
+      </details>
+    </div>
+  </div>
+
+  <!-- CAMERA MODE -->
+  <div id="screenCamera" class="container hidden">
+    <div class="row">
+      <h1>Modo Câmera</h1>
+      <button class="secondary small" onclick="goHome()">Voltar</button>
+    </div>
+    <p id="camStatus" class="sub">Verificando status da câmera...</p>
+
+    <div id="resumeCard" class="card hidden">
+      <strong id="resumeTitle">Câmera já pareada</strong>
+      <p class="hint" style="margin-top:4px;">Este aparelho já está vinculado a um Monitor. Toque abaixo para retomar sem gerar novo código.</p>
+      <button class="success" onclick="resumePairedCamera()">Retomar Câmera (Já Pareada)</button>
+    </div>
+
+    <div class="card">
+      <label for="camNameInput">Nome da Câmera</label>
+      <input id="camNameInput" value="Sala" placeholder="Ex: Sala, Garagem" />
+      <label for="pairCodeInput">Código de Pareamento (6 dígitos)</label>
+      <input id="pairCodeInput" placeholder="Ex: A1B2C3" style="text-transform:uppercase;" maxlength="8" />
+      <button onclick="startCameraAndPair()">Parear e Iniciar Câmera</button>
+      <div class="btn-group">
+        <button id="btnSwitchCam" class="secondary small hidden" onclick="switchCamera()">Trocar Câmera</button>
+        <button class="secondary small" onclick="toggleBlackScreen(true)">Modo Tela Preta</button>
+      </div>
+      <div class="row" style="margin-top:10px;">
+        <span class="hint" style="margin-top:0;">Conexão com Monitor:</span>
+        <span id="camIceBadge" class="badge off">Aguardando</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <video id="localVideo" autoplay playsinline muted></video>
+      <audio id="cameraSpeaker" autoplay playsinline></audio>
+      <div class="row wrap" style="margin-top:10px;">
+        <span id="recStatus" style="color:var(--muted);font-size:0.84rem;">Gravação local: pronta</span>
+        <button id="btnRecord" class="secondary small" onclick="toggleLocalRecording()">Gravar / Parar</button>
+      </div>
+      <p class="hint">Mantenha esta aba aberta (ou use o Modo Tela Preta) para evitar que o celular pause a câmera.</p>
+    </div>
+  </div>
+
+  <!-- MONITOR MODE -->
+  <div id="screenMonitor" class="container hidden">
+    <div class="row">
+      <h1>Modo Monitor</h1>
+      <button class="secondary small" onclick="goHome()">Voltar</button>
+    </div>
+    <p id="monStatus" class="sub">Conectando ao Firebase...</p>
+
+    <div class="card">
+      <button onclick="generatePairingCode()">+ Parear Nova Câmera</button>
+      <div id="pairCodeBox" class="hidden" style="margin-top:12px;text-align:center;">
+        <div style="color:var(--muted);font-size:0.85rem;">Digite este código no celular câmera (expira em 5 min):</div>
+        <div id="generatedCode" style="font-size:2rem;font-weight:800;letter-spacing:4px;margin-top:4px;"></div>
+      </div>
+    </div>
+
+    <div id="liveCard" class="card hidden">
+      <div class="row" style="margin-bottom:8px;">
+        <strong id="liveTitle">Ao vivo</strong>
+        <span id="iceBadge" class="badge off">Aguardando</span>
+      </div>
+      <video id="remoteVideo" autoplay playsinline muted></video>
+      <div class="btn-group">
+        <button id="btnAudio" class="secondary small" onclick="toggleRemoteAudio()">Som: Mudo (Ouvir)</button>
+        <button id="btnTalk" class="secondary small" onclick="toggleTalkBack()">Falar: OFF</button>
+        <button id="btnReconnect" class="secondary small" onclick="reconnectActiveCamera()">Reconectar</button>
+      </div>
+      <p id="liveHint" class="hint">O vídeo inicia mudo para evitar bloqueio automático do navegador. Toque em "Som: Mudo (Ouvir)" para ativar o áudio da câmera.</p>
+    </div>
+
+    <div class="card">
+      <strong>Minhas Câmeras</strong>
+      <div id="camerasList" style="margin-top:10px;color:var(--muted);">Nenhuma câmera pareada ainda.</div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+    import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+    import {
+      getFirestore, doc, setDoc, getDoc, updateDoc, addDoc,
+      collection, query, where, onSnapshot
+    } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyAWUeTohy3NJm-VredGBk0yXbQqD3aAGEI",
+      authDomain: "influential-safeguard-k4flp.firebaseapp.com",
+      projectId: "influential-safeguard-k4flp",
+      storageBucket: "influential-safeguard-k4flp.firebasestorage.app",
+      messagingSenderId: "299943478193",
+      appId: "1:299943478193:web:be167c6bea08a04d10f390"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app, "sentinelacam-db");
+
+    const TURN_STORAGE_KEY = "sentinelacam_turn_cfg_v1";
+
+    function buildIceConfig() {
+      const iceServers = [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+        { urls: "stun:stun2.l.google.com:19302" },
+        { urls: "stun:stun.cloudflare.com:3478" }
+      ];
+      try {
+        const raw = localStorage.getItem(TURN_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.url) {
+            const entry = { urls: parsed.url };
+            if (parsed.username) entry.username = parsed.username;
+            if (parsed.credential) entry.credential = parsed.credential;
+            iceServers.push(entry);
+          }
+        }
+      } catch (_) {}
+      return { iceServers };
+    }
+
+    function loadTurnFields() {
+      try {
+        const raw = localStorage.getItem(TURN_STORAGE_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        document.getElementById("turnUrlInput").value = parsed.url || "";
+        document.getElementById("turnUserInput").value = parsed.username || "";
+        document.getElementById("turnCredInput").value = parsed.credential || "";
+      } catch (_) {}
+    }
+
+    window.saveTurnConfig = () => {
+      const url = document.getElementById("turnUrlInput").value.trim();
+      const username = document.getElementById("turnUserInput").value.trim();
+      const credential = document.getElementById("turnCredInput").value;
+      const msg = document.getElementById("turnSaveMsg");
+      if (!url) {
+        msg.textContent = "Informe uma URL TURN ou toque em Limpar.";
+        return;
+      }
+      localStorage.setItem(TURN_STORAGE_KEY, JSON.stringify({ url, username, credential }));
+      msg.textContent = "Servidor TURN salvo neste aparelho.";
+    };
+
+    window.clearTurnConfig = () => {
+      localStorage.removeItem(TURN_STORAGE_KEY);
+      document.getElementById("turnUrlInput").value = "";
+      document.getElementById("turnUserInput").value = "";
+      document.getElementById("turnCredInput").value = "";
+      document.getElementById("turnSaveMsg").textContent = "Configuração TURN removida.";
+    };
+
+    loadTurnFields();
+
+    // Runtime state
+    let pc = null;
+    let localStream = null;
+    let talkTrack = null;
+    let audioTransceiver = null;
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let wakeLock = null;
+    let isCameraModeActive = false;
+    let currentFacingMode = "environment";
+    let heartbeatTimer = null;
+    let activeMonitorCamera = null;
+    let pairedCameraId = null;
+
+    // Listener tracking so we always unsubscribe cleanly
+    let monitorRosterUnsub = null;
+    let callUnsubs = [];
+
+    function clearCallListeners() {
+      callUnsubs.forEach((fn) => {
+        try { fn(); } catch (_) {}
+      });
+      callUnsubs = [];
+    }
+
+    function clearAllListeners() {
+      clearCallListeners();
+      if (monitorRosterUnsub) {
+        try { monitorRosterUnsub(); } catch (_) {}
+        monitorRosterUnsub = null;
+      }
+    }
+
+    function stopHeartbeat() {
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    }
+
+    function stopWakeLock() {
+      if (wakeLock) {
+        wakeLock.release().catch(() => {});
+        wakeLock = null;
+      }
+    }
+
+    async function acquireWakeLock() {
+      if (!isCameraModeActive || !("wakeLock" in navigator)) return;
+      try {
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => { wakeLock = null; });
+      } catch (_) {}
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && isCameraModeActive) {
+        acquireWakeLock();
+      }
+    });
+
+    function mapIceState(state) {
+      switch (state) {
+        case "new":
+        case "checking":
+          return { text: "Conectando...", cls: "badge warn" };
+        case "connected":
+        case "completed":
+          return { text: "Ao vivo", cls: "badge on" };
+        case "disconnected":
+          return { text: "Reconectando...", cls: "badge warn" };
+        case "failed":
+          return { text: "Falha de rede", cls: "badge err" };
+        case "closed":
+          return { text: "Encerrado", cls: "badge off" };
+        default:
+          return { text: state || "Aguardando", cls: "badge off" };
+      }
+    }
+
+    function updateBadge(elId, state) {
+      const el = document.getElementById(elId);
+      if (!el) return;
+      const mapped = mapIceState(state);
+      el.textContent = mapped.text;
+      el.className = mapped.cls;
+    }
+
+    async function ensureAuth() {
+      if (auth.currentUser) return auth.currentUser.uid;
+      const res = await signInAnonymously(auth);
+      return res.user.uid;
+    }
+
+    function escapeText(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
+      }[ch]));
+    }
+
+    function closePeerConnection() {
+      if (pc) {
+        try { pc.onicecandidate = null; pc.ontrack = null; pc.oniceconnectionstatechange = null; pc.close(); } catch (_) {}
+        pc = null;
+      }
+      audioTransceiver = null;
+    }
+
+    window.goHome = () => {
+      isCameraModeActive = false;
+      activeMonitorCamera = null;
+      pairedCameraId = null;
+      clearAllListeners();
+      stopHeartbeat();
+      stopWakeLock();
+      closePeerConnection();
+      if (talkTrack) {
+        try { talkTrack.stop(); } catch (_) {}
+        talkTrack = null;
+      }
+      if (mediaRecorder && mediaRecorder.state === "recording") {
+        try { mediaRecorder.stop(); } catch (_) {}
+      }
+      if (localStream) {
+        localStream.getTracks().forEach((t) => t.stop());
+        localStream = null;
+      }
+      const remoteVideo = document.getElementById("remoteVideo");
+      remoteVideo.srcObject = null;
+      remoteVideo.muted = true;
+      document.getElementById("btnAudio").textContent = "Som: Mudo (Ouvir)";
+      document.getElementById("btnTalk").textContent = "Falar: OFF";
+      document.getElementById("liveCard").classList.add("hidden");
+      document.getElementById("pairCodeBox").classList.add("hidden");
+      document.getElementById("screenHome").classList.remove("hidden");
+      document.getElementById("screenCamera").classList.add("hidden");
+      document.getElementById("screenMonitor").classList.add("hidden");
+    };
+
+    window.toggleBlackScreen = (show) => {
+      document.getElementById("blackOverlay").classList.toggle("hidden", !show);
+    };
+
+    // --- CAMERA MODE ---
+
+    async function refreshSwitchCameraButton() {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoInputs = devices.filter((d) => d.kind === "videoinput");
+        document.getElementById("btnSwitchCam").classList.toggle("hidden", videoInputs.length < 2);
+      } catch (_) {}
+    }
+
+    async function openLocalMedia(facingMode) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: true
+        });
+      } catch (_) {
+        // Fallback for older devices/browsers that reject resolution/facingMode constraints
+        return await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      }
+    }
+
+    async function readBatteryLevel() {
+      try {
+        if (typeof navigator.getBattery === "function") {
+          const battery = await navigator.getBattery();
+          return Math.round((battery.level ?? 1) * 100);
+        }
+      } catch (_) {}
+      return 100;
+    }
+
+    function startHeartbeat(camUid) {
+      stopHeartbeat();
+      const beat = async () => {
+        try {
+          const batteryLevel = await readBatteryLevel();
+          await setDoc(doc(db, "cameras", camUid), {
+            online: true,
+            batteryLevel,
+            lastSeen: Date.now()
+          }, { merge: true });
+        } catch (_) {}
+      };
+      beat();
+      heartbeatTimer = setInterval(beat, 60_000);
+    }
+
+    window.enterCameraMode = async () => {
+      clearAllListeners();
+      document.getElementById("screenHome").classList.add("hidden");
+      document.getElementById("screenCamera").classList.remove("hidden");
+      document.getElementById("resumeCard").classList.add("hidden");
+      document.getElementById("camStatus").textContent = "Verificando se esta câmera já foi pareada...";
+      updateBadge("camIceBadge", "closed");
+      document.getElementById("camIceBadge").textContent = "Aguardando";
+
+      try {
+        const uid = await ensureAuth();
+        const camSnap = await getDoc(doc(db, "cameras", uid));
+        if (camSnap.exists() && camSnap.data()?.ownerUid) {
+          const data = camSnap.data();
+          pairedCameraId = uid;
+          document.getElementById("camNameInput").value = data.name || "Sala";
+          document.getElementById("resumeTitle").textContent = `Câmera já pareada: ${data.name || "Sala"}`;
+          document.getElementById("resumeCard").classList.remove("hidden");
+          document.getElementById("camStatus").textContent = "Pronta para retomar ou parear com outro Monitor.";
+        } else {
+          document.getElementById("camStatus").textContent = "Digite o código do Monitor para parear esta câmera.";
+        }
+      } catch (err) {
+        document.getElementById("camStatus").textContent = "Erro ao conectar no Firebase: " + err.message;
+      }
+    };
+
+    window.resumePairedCamera = async () => {
+      try {
+        const camUid = pairedCameraId || await ensureAuth();
+        document.getElementById("camStatus").textContent = "Abrindo câmera e microfone...";
+        if (localStream) localStream.getTracks().forEach((t) => t.stop());
+        localStream = await openLocalMedia(currentFacingMode);
+        document.getElementById("localVideo").srcObject = localStream;
+        await refreshSwitchCameraButton();
+
+        isCameraModeActive = true;
+        await acquireWakeLock();
+        startHeartbeat(camUid);
+
+        const newName = document.getElementById("camNameInput").value.trim();
+        if (newName) {
+          await updateDoc(doc(db, "cameras", camUid), { name: newName, online: true, lastSeen: Date.now() }).catch(() => {});
+        }
+
+        document.getElementById("camStatus").textContent = "Câmera retomada! Aguardando Monitor conectar...";
+        listenForMonitorOffer(camUid);
+      } catch (err) {
+        document.getElementById("camStatus").textContent = "Erro ao retomar câmera: " + err.message;
+      }
+    };
+
+    window.startCameraAndPair = async () => {
+      try {
+        const code = document.getElementById("pairCodeInput").value.trim().toUpperCase();
+        const name = document.getElementById("camNameInput").value.trim() || "Câmera";
+        if (!code) {
+          alert("Digite o código de pareamento de 6 dígitos!");
+          return;
+        }
+
+        document.getElementById("camStatus").textContent = "Abrindo câmera e microfone...";
+        if (localStream) localStream.getTracks().forEach((t) => t.stop());
+        localStream = await openLocalMedia(currentFacingMode);
+        document.getElementById("localVideo").srcObject = localStream;
+        await refreshSwitchCameraButton();
+
+        const camUid = await ensureAuth();
+        const pairSnap = await getDoc(doc(db, "pairing_sessions", code));
+        if (!pairSnap.exists()) throw new Error("Código inválido");
+        const session = pairSnap.data();
+        if (Date.now() > session.expiresAt) throw new Error("Código expirado — gere outro no Monitor");
+
+        const batteryLevel = await readBatteryLevel();
+        await setDoc(doc(db, "cameras", camUid), {
+          id: camUid,
+          ownerUid: session.monitorUid,
+          name,
+          online: true,
+          batteryLevel,
+          lastSeen: Date.now()
+        });
+        await updateDoc(doc(db, "pairing_sessions", code), { claimedByCameraId: camUid });
+
+        pairedCameraId = camUid;
+        document.getElementById("resumeCard").classList.add("hidden");
+        isCameraModeActive = true;
+        await acquireWakeLock();
+        startHeartbeat(camUid);
+
+        document.getElementById("camStatus").textContent = "Pareado! Aguardando Monitor conectar...";
+        listenForMonitorOffer(camUid);
+      } catch (err) {
+        document.getElementById("camStatus").textContent = "Erro: " + err.message;
+      }
+    };
+
+    window.switchCamera = async () => {
+      if (!isCameraModeActive) return;
+      const nextFacing = currentFacingMode === "environment" ? "user" : "environment";
+      try {
+        const newStream = await openLocalMedia(nextFacing);
+        const newVideoTrack = newStream.getVideoTracks()[0];
+        const newAudioTrack = newStream.getAudioTracks()[0];
+
+        if (pc && newVideoTrack) {
+          const videoSender = pc.getSenders().find((s) => s.track && s.track.kind === "video");
+          if (videoSender) await videoSender.replaceTrack(newVideoTrack);
+        }
+        if (pc && newAudioTrack) {
+          const audioSender = pc.getSenders().find((s) => s.track && s.track.kind === "audio");
+          if (audioSender) await audioSender.replaceTrack(newAudioTrack);
+        }
+        if (localStream) localStream.getTracks().forEach((t) => t.stop());
+        localStream = newStream;
+        currentFacingMode = nextFacing;
+        document.getElementById("localVideo").srcObject = localStream;
+      } catch (err) {
+        document.getElementById("camStatus").textContent = "Não foi possível trocar a câmera: " + err.message;
+      }
+    };
+
+    function listenForMonitorOffer(camUid) {
+      clearCallListeners();
+      const sessionDoc = doc(db, "cameras", camUid, "webrtc", "session");
+      let activeCallId = "";
+
+      const sessionUnsub = onSnapshot(sessionDoc, async (snap) => {
+        const data = snap.data();
+        if (!data || !data.offer || !data.callId || data.callId === activeCallId) return;
+        activeCallId = data.callId;
+        const thisCallId = data.callId;
+
+        closePeerConnection();
+        updateBadge("camIceBadge", "checking");
+        document.getElementById("camStatus").textContent = "Conectando com o Monitor...";
+
+        // Cleanup any candidate listener from previous callId (keep sessionUnsub as callUnsubs[0])
+        while (callUnsubs.length > 1) {
+          const fn = callUnsubs.pop();
+          try { fn(); } catch (_) {}
+        }
+
+        const currentPc = new RTCPeerConnection(buildIceConfig());
+        pc = currentPc;
+        const pendingCandidates = [];
+        let remoteDescSet = false;
+
+        if (localStream) {
+          localStream.getTracks().forEach((track) => currentPc.addTrack(track, localStream));
+        }
+
+        currentPc.ontrack = (e) => {
+          if (e.track.kind === "audio") {
+            const speaker = document.getElementById("cameraSpeaker");
+            speaker.srcObject = e.streams[0] || new MediaStream([e.track]);
+            speaker.play().catch(() => {});
+          }
+        };
+
+        currentPc.oniceconnectionstatechange = () => {
+          if (pc !== currentPc) return;
+          updateBadge("camIceBadge", currentPc.iceConnectionState);
+          if (currentPc.iceConnectionState === "connected" || currentPc.iceConnectionState === "completed") {
+            document.getElementById("camStatus").textContent = "Transmitindo ao vivo para o Monitor!";
+          } else if (currentPc.iceConnectionState === "failed") {
+            document.getElementById("camStatus").textContent = "Falha de rede P2P. Se estiver no 4G/5G, configure um servidor TURN.";
+          }
+        };
+
+        const camCandCol = collection(db, "cameras", camUid, "webrtc", thisCallId, "camera_candidates");
+        const monCandCol = collection(db, "cameras", camUid, "webrtc", thisCallId, "monitor_candidates");
+
+        currentPc.onicecandidate = async (e) => {
+          if (e.candidate && pc === currentPc && activeCallId === thisCallId) {
+            await addDoc(camCandCol, e.candidate.toJSON()).catch(() => {});
+          }
+        };
+
+        const candUnsub = onSnapshot(monCandCol, (cSnap) => {
+          cSnap.docChanges().forEach((chg) => {
+            if (chg.type !== "added" || pc !== currentPc) return;
+            const candData = chg.doc.data();
+            if (remoteDescSet) {
+              currentPc.addIceCandidate(new RTCIceCandidate(candData)).catch(() => {});
+            } else {
+              pendingCandidates.push(candData);
+            }
+          });
+        });
+        callUnsubs.push(candUnsub);
+
+        try {
+          await currentPc.setRemoteDescription({ type: "offer", sdp: data.offer });
+          remoteDescSet = true;
+          while (pendingCandidates.length > 0) {
+            const queued = pendingCandidates.shift();
+            await currentPc.addIceCandidate(new RTCIceCandidate(queued)).catch(() => {});
+          }
+          const answer = await currentPc.createAnswer();
+          await currentPc.setLocalDescription(answer);
+          await setDoc(sessionDoc, { answer: answer.sdp, callId: thisCallId, updatedAt: Date.now() }, { merge: true });
+        } catch (err) {
+          document.getElementById("camStatus").textContent = "Erro na sinalização WebRTC: " + err.message;
+        }
+      });
+
+      callUnsubs.push(sessionUnsub);
+    }
+
+    // --- MONITOR MODE ---
+
+    window.enterMonitorMode = async () => {
+      clearAllListeners();
+      document.getElementById("screenHome").classList.add("hidden");
+      document.getElementById("screenMonitor").classList.remove("hidden");
+      document.getElementById("monStatus").textContent = "Conectando ao Firebase...";
+
+      try {
+        const uid = await ensureAuth();
+        document.getElementById("monStatus").textContent = "Conectado • Aguardando câmeras";
+
+        const q = query(collection(db, "cameras"), where("ownerUid", "==", uid));
+        monitorRosterUnsub = onSnapshot(q, (snap) => {
+          const listEl = document.getElementById("camerasList");
+          if (snap.empty) {
+            listEl.innerHTML = "Nenhuma câmera pareada ainda.";
+            return;
+          }
+          listEl.innerHTML = "";
+          snap.forEach((d) => {
+            const cam = d.data();
+            const camId = cam.id || d.id;
+            const camName = cam.name || "Câmera";
+            const battery = typeof cam.batteryLevel === "number" ? ` • Bateria ${cam.batteryLevel}%` : "";
+            const isRecent = cam.online && (!cam.lastSeen || (Date.now() - cam.lastSeen) < 3 * 60 * 1000);
+
+            const item = document.createElement("div");
+            item.className = "row cam-item";
+
+            const info = document.createElement("div");
+            const strong = document.createElement("strong");
+            strong.textContent = camName;
+            const br = document.createElement("br");
+            const meta = document.createElement("span");
+            meta.style.fontSize = "0.8rem";
+            meta.style.color = "var(--muted)";
+            meta.textContent = (isRecent ? "Online" : "Offline") + battery;
+            info.append(strong, br, meta);
+
+            const btn = document.createElement("button");
+            btn.className = "small";
+            btn.textContent = "Assistir";
+            btn.addEventListener("click", () => window.watchCamera(camId, camName));
+
+            item.append(info, btn);
+            listEl.appendChild(item);
+          });
+        });
+      } catch (err) {
+        document.getElementById("monStatus").textContent = "Erro ao conectar no Firebase: " + err.message;
+      }
+    };
+
+    window.generatePairingCode = async () => {
+      try {
+        const uid = await ensureAuth();
+        const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        let code = "";
+        for (let i = 0; i < 6; i++) {
+          code += chars[Math.floor(Math.random() * chars.length)];
+        }
+        await setDoc(doc(db, "pairing_sessions", code), {
+          code,
+          monitorUid: uid,
+          expiresAt: Date.now() + 5 * 60 * 1000
+        });
+        document.getElementById("generatedCode").textContent = code;
+        document.getElementById("pairCodeBox").classList.remove("hidden");
+      } catch (err) {
+        alert("Erro ao gerar código: " + err.message);
+      }
+    };
+
+    window.watchCamera = async (camId, camName) => {
+      activeMonitorCamera = { id: camId, name: camName };
+      clearCallListeners();
+      closePeerConnection();
+
+      if (talkTrack) {
+        try { talkTrack.stop(); } catch (_) {}
+        talkTrack = null;
+      }
+      document.getElementById("btnTalk").textContent = "Falar: OFF";
+
+      document.getElementById("liveCard").classList.remove("hidden");
+      document.getElementById("liveTitle").textContent = "Ao vivo: " + camName;
+      document.getElementById("liveHint").textContent = 'O vídeo inicia mudo para evitar bloqueio automático do navegador. Toque em "Som: Mudo (Ouvir)" para ativar o áudio da câmera.';
+      updateBadge("iceBadge", "checking");
+
+      const remoteVideo = document.getElementById("remoteVideo");
+      remoteVideo.muted = true;
+      document.getElementById("btnAudio").textContent = "Som: Mudo (Ouvir)";
+      const remoteStream = new MediaStream();
+      remoteVideo.srcObject = remoteStream;
+
+      const currentPc = new RTCPeerConnection(buildIceConfig());
+      pc = currentPc;
+      const callId = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const pendingCandidates = [];
+      let remoteDescSet = false;
+
+      currentPc.ontrack = (e) => {
+        if (pc !== currentPc) return;
+        if (e.streams && e.streams[0]) {
+          e.streams[0].getTracks().forEach((t) => {
+            if (!remoteStream.getTracks().some((ex) => ex.id === t.id)) {
+              remoteStream.addTrack(t);
+            }
+          });
+        } else if (!remoteStream.getTracks().some((ex) => ex.id === e.track.id)) {
+          remoteStream.addTrack(e.track);
+        }
+        remoteVideo.play().catch(() => {});
+      };
+
+      currentPc.oniceconnectionstatechange = () => {
+        if (pc !== currentPc) return;
+        updateBadge("iceBadge", currentPc.iceConnectionState);
+        if (currentPc.iceConnectionState === "failed") {
+          document.getElementById("liveHint").textContent =
+            'Falha de conexão P2P. Toque em "Reconectar" ou configure um servidor TURN gratuito na tela inicial se estiver no 4G/5G.';
+        }
+      };
+
+      const monCandCol = collection(db, "cameras", camId, "webrtc", callId, "monitor_candidates");
+      const camCandCol = collection(db, "cameras", camId, "webrtc", callId, "camera_candidates");
+
+      currentPc.onicecandidate = async (e) => {
+        if (e.candidate && pc === currentPc) {
+          await addDoc(monCandCol, e.candidate.toJSON()).catch(() => {});
+        }
+      };
+
+      // Receive video + two-way audio (sendrecv ready for replaceTrack talk-back)
+      currentPc.addTransceiver("video", { direction: "recvonly" });
+      audioTransceiver = currentPc.addTransceiver("audio", { direction: "sendrecv" });
+
+      try {
+        const offer = await currentPc.createOffer();
+        await currentPc.setLocalDescription(offer);
+
+        const sessionDoc = doc(db, "cameras", camId, "webrtc", "session");
+        // Write WITHOUT merge so any previous answer field is cleared
+        await setDoc(sessionDoc, { offer: offer.sdp, callId, updatedAt: Date.now() });
+
+        const answerUnsub = onSnapshot(sessionDoc, async (snap) => {
+          if (pc !== currentPc) return;
+          const data = snap.data();
+          if (data && data.callId === callId && data.answer && !remoteDescSet) {
+            try {
+              await currentPc.setRemoteDescription({ type: "answer", sdp: data.answer });
+              remoteDescSet = true;
+              while (pendingCandidates.length > 0) {
+                const queued = pendingCandidates.shift();
+                await currentPc.addIceCandidate(new RTCIceCandidate(queued)).catch(() => {});
+              }
+            } catch (_) {}
+          }
+        });
+        callUnsubs.push(answerUnsub);
+
+        const camCandUnsub = onSnapshot(camCandCol, (cSnap) => {
+          cSnap.docChanges().forEach((chg) => {
+            if (chg.type !== "added" || pc !== currentPc) return;
+            const candData = chg.doc.data();
+            if (remoteDescSet) {
+              currentPc.addIceCandidate(new RTCIceCandidate(candData)).catch(() => {});
+            } else {
+              pendingCandidates.push(candData);
+            }
+          });
+        });
+        callUnsubs.push(camCandUnsub);
+      } catch (err) {
+        updateBadge("iceBadge", "failed");
+        document.getElementById("liveHint").textContent = "Erro ao iniciar chamada: " + err.message;
+      }
+    };
+
+    window.reconnectActiveCamera = () => {
+      if (activeMonitorCamera) {
+        window.watchCamera(activeMonitorCamera.id, activeMonitorCamera.name);
+      }
+    };
+
+    window.toggleRemoteAudio = () => {
+      const remoteVideo = document.getElementById("remoteVideo");
+      remoteVideo.muted = !remoteVideo.muted;
+      remoteVideo.play().catch(() => {});
+      document.getElementById("btnAudio").textContent = remoteVideo.muted ? "Som: Mudo (Ouvir)" : "Som: LIGADO";
+    };
+
+    window.toggleTalkBack = async () => {
+      if (!pc || !audioTransceiver) return;
+      try {
+        if (!talkTrack) {
+          const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+          talkTrack = mic.getAudioTracks()[0];
+          await audioTransceiver.sender.replaceTrack(talkTrack);
+          talkTrack.enabled = true;
+        } else {
+          talkTrack.enabled = !talkTrack.enabled;
+        }
+        document.getElementById("btnTalk").textContent = talkTrack.enabled ? "Falar: LIGADO" : "Falar: OFF";
+      } catch (err) {
+        alert("Não foi possível acessar o microfone: " + err.message);
+      }
+    };
+
+    // --- LOCAL RECORDING (CAMERA) ---
+
+    window.toggleLocalRecording = () => {
+      if (!localStream) {
+        document.getElementById("recStatus").textContent = "Inicie a câmera primeiro.";
+        return;
+      }
+      if (mediaRecorder && mediaRecorder.state === "recording") {
+        mediaRecorder.stop();
+        document.getElementById("recStatus").textContent = "Gravação salva no celular!";
+        return;
+      }
+      try {
+        recordedChunks = [];
+        mediaRecorder = new MediaRecorder(localStream);
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+        };
+        mediaRecorder.onstop = () => {
+          const mime = mediaRecorder.mimeType || "video/webm";
+          const blob = new Blob(recordedChunks, { type: mime });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = `SentinelaCam_${Date.now()}.webm`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        };
+        mediaRecorder.start();
+        document.getElementById("recStatus").textContent = "Gravando localmente...";
+      } catch (err) {
+        document.getElementById("recStatus").textContent = "Gravação não suportada neste navegador: " + err.message;
+      }
+    };
+  </script>
+</body>
+</html>
