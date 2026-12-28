@@ -92,8 +92,8 @@
 
   <!-- HOME -->
   <div id="screenHome" class="container">
-    <h1>SentinelaCam<span class="ver-tag">v2.0</span></h1>
-    <p class="sub">Câmera de segurança P2P gratuita no navegador (WebRTC + MQTT WSS AES-256) • v2.0</p>
+    <h1>SentinelaCam<span class="ver-tag">v2.1</span></h1>
+    <p class="sub">Câmera de segurança P2P gratuita no navegador (WebRTC + MQTT WSS AES-256) • v2.1</p>
     <div class="card">
       <button onclick="enterCameraMode()">Modo Câmera (Celular Antigo)</button>
       <button class="secondary" onclick="enterMonitorMode()">Modo Monitor (Assistir Câmeras)</button>
@@ -126,7 +126,7 @@
   <!-- CAMERA MODE -->
   <div id="screenCamera" class="container hidden">
     <div class="row">
-      <h1>Modo Câmera<span class="ver-tag">v2.0</span></h1>
+      <h1>Modo Câmera<span class="ver-tag">v2.1</span></h1>
       <button class="secondary small" onclick="goHome()">Voltar</button>
     </div>
     <p id="camStatus" class="sub">Pronto para parear ou retomar.</p>
@@ -176,7 +176,7 @@
   <!-- MONITOR MODE -->
   <div id="screenMonitor" class="container hidden">
     <div class="row">
-      <h1>Modo Monitor<span class="ver-tag">v2.0</span></h1>
+      <h1>Modo Monitor<span class="ver-tag">v2.1</span></h1>
       <button class="secondary small" onclick="goHome()">Voltar</button>
     </div>
     <p id="monStatus" class="sub">Preparando canal criptografado...</p>
@@ -206,6 +206,7 @@
         <button id="btnTalk" class="secondary small" onclick="toggleTalkBack()">Falar: OFF</button>
         <button id="btnUnlockLan" class="secondary small" onclick="unlockLocalNetwork()">Otimizar Wi-Fi local</button>
         <button id="btnReconnect" class="secondary small" onclick="reconnectActiveCamera()">Reconectar</button>
+        <button id="btnAutoReconn" class="secondary small" onclick="toggleAutoReconnect()">Auto-reconectar: ON</button>
       </div>
       <p id="liveHint" class="hint">O vídeo inicia mudo para evitar bloqueio automático do navegador. Toque em "Som: Mudo (Ouvir)" para ativar o áudio da câmera.</p>
     </div>
@@ -220,7 +221,7 @@
   </div>
 
   <script type="module">
-    const APP_VERSION = "v2.0";
+    const APP_VERSION = "v2.1";
 
     const BROKERS = [
       { name: "EMQX", url: "wss://broker.emqx.io:8084/mqtt" },
@@ -233,13 +234,15 @@
       cameraKey: "sentinelacam_v2_camera_key",
       cameraId: "sentinelacam_v2_camera_id",
       cameraName: "sentinelacam_v2_camera_name",
-      turn: "sentinelacam_turn_cfg_v1"
+      turn: "sentinelacam_turn_cfg_v1",
+      activeMonTab: "sentinelacam_v2_active_mon_tab",
+      activeCamTab: "sentinelacam_v2_active_cam_tab"
     };
 
     const ICE_GATHER_WAIT_MS = 1500;
     const LATE_CAND_FLUSH_MS = 2000;
-    const MAX_PACKED_CANDIDATES = 20;
-    const MAX_CAND_JSON_CHARS = 5500;
+    const MAX_PACKED_CANDIDATES = 32;
+    const MAX_CAND_JSON_CHARS = 9500;
     const PRESENCE_INTERVAL_MS = 15_000;
     const MONITOR_RERENDER_MS = 10_000;
     const CAMERA_ONLINE_TTL_MS = 45_000;
@@ -247,9 +250,11 @@
     const DEFAULT_LIVE_HINT = 'O vídeo inicia mudo para evitar bloqueio automático do navegador. Toque em "Som: Mudo (Ouvir)" para ativar o áudio da câmera.';
     const CAMERA_HIDDEN_WARN = "A tela do celular câmera apagou ou o Chrome foi minimizado — mantenha o Chrome aberto com Modo Tela Preta";
     const MAX_AUTO_RECONNECTS = 5;
-    const DISCONNECT_BACKOFF_MS = [4000, 6000, 10000, 10000, 10000];
-    const FAILED_RETRY_MS = 3000;
-    const CHECKING_TIMEOUT_MS = 15000;
+    const STABLE_CONNECTION_MS = 15_000;
+    const DISCONNECT_BACKOFF_MS = [8000, 10000, 14000, 18000, 20000];
+    const FAILED_RETRY_MS = 4000;
+    const CHECKING_TIMEOUT_MS = 16000;
+    const OFFER_MAX_AGE_MS = 10 * 60_000;
 
     const QUALITY_PRESETS = {
       low: { width: 640, height: 360, frameRate: 12, maxBitrate: 250_000 },
@@ -383,12 +388,13 @@
 
     // --- Dual-Broker Encrypted MQTT Mesh ---
 
-    function createMqttMesh({ aesKey, onMessage, onBrokerStatusChange }) {
+    function createMqttMesh({ aesKey, onMessage, onBrokerStatusChange, onBrokerConnected }) {
       if (!window.mqtt || typeof window.mqtt.connect !== "function") {
         throw new Error("Biblioteca MQTT.js não carregou. Verifique a internet e recarregue a página.");
       }
 
       let closed = false;
+      let lastEmittedStatus = "";
       const subscribedTopics = new Set();
       const seenMsgIds = new Set();
       const decoder = new TextDecoder();
@@ -400,7 +406,19 @@
       }
 
       function emitStatus() {
-        if (onBrokerStatusChange) onBrokerStatusChange(getStatusText());
+        const next = getStatusText();
+        if (next !== lastEmittedStatus) {
+          lastEmittedStatus = next;
+          if (onBrokerStatusChange) onBrokerStatusChange(next);
+        }
+      }
+
+      function maybeBackoffBroker(entry, client) {
+        if (entry.failCount >= 3 && entries.some((x) => x !== entry && x.connected)) {
+          if (client && client.options) {
+            client.options.reconnectPeriod = 60000;
+          }
+        }
       }
 
       function notifyReady() {
@@ -423,12 +441,12 @@
       }
 
       for (const broker of BROKERS) {
-        const entry = { name: broker.name, url: broker.url, connected: false, failed: false, client: null };
+        const entry = { name: broker.name, url: broker.url, connected: false, failed: false, failCount: 0, client: null };
         entries.push(entry);
 
         const client = window.mqtt.connect(broker.url, {
           clean: true,
-          reconnectPeriod: 3000,
+          reconnectPeriod: 6000,
           connectTimeout: 8000,
           keepalive: 30,
           clientId: `sc_${randomHex(8)}`
@@ -439,11 +457,14 @@
           if (closed) return;
           entry.connected = true;
           entry.failed = false;
+          entry.failCount = 0;
+          if (client.options) client.options.reconnectPeriod = 6000;
           for (const t of subscribedTopics) {
             client.subscribe(t, { qos: 0 });
           }
           emitStatus();
           notifyReady();
+          if (onBrokerConnected) onBrokerConnected(entry.name);
         });
 
         client.on("reconnect", () => {
@@ -460,7 +481,12 @@
 
         client.on("close", () => {
           if (closed) return;
+          const wasConnected = entry.connected;
           entry.connected = false;
+          if (!wasConnected) {
+            entry.failCount += 1;
+            maybeBackoffBroker(entry, client);
+          }
           emitStatus();
         });
 
@@ -468,6 +494,8 @@
           if (closed) return;
           entry.connected = false;
           entry.failed = true;
+          entry.failCount += 1;
+          maybeBackoffBroker(entry, client);
           emitStatus();
         });
 
@@ -685,13 +713,41 @@
       return null;
     }
 
-    function candidatePriority(sdpStr) {
+    function parseCandidateMeta(sdpStr) {
       const kind = classifyCandidate(sdpStr);
+      const result = { kind, proto: "", ipFamily: "", isPrivateV4: false };
+      if (!sdpStr || typeof sdpStr !== "string") return result;
+      const cleaned = sdpStr.trim().replace(/^a=/i, "");
+      const parts = cleaned.split(/\s+/);
+      if (parts.length >= 8) {
+        result.proto = String(parts[2] || "").toLowerCase();
+        const ip = String(parts[4] || "").toLowerCase();
+        if (ip.includes(".local")) {
+          result.ipFamily = "mdns";
+        } else if (ip.includes(":")) {
+          result.ipFamily = "v6";
+        } else if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
+          result.ipFamily = "v4";
+          const oct = ip.split(".").map((n) => parseInt(n, 10));
+          result.isPrivateV4 =
+            oct[0] === 10 ||
+            (oct[0] === 192 && oct[1] === 168) ||
+            (oct[0] === 172 && oct[1] >= 16 && oct[1] <= 31);
+        }
+      }
+      return result;
+    }
+
+    function candidatePriority(sdpStr) {
+      const { kind, proto, ipFamily, isPrivateV4 } = parseCandidateMeta(sdpStr);
       if (kind === "relay") return 0;
-      if (kind === "host") return 1;
-      if (kind === "srflx") return 2;
-      if (kind === "mdns") return 3;
-      return 4;
+      if (kind === "host" && proto === "udp" && isPrivateV4) return 1;
+      if (kind === "srflx" && proto === "udp" && ipFamily === "v4") return 2;
+      if (kind === "host" && proto === "udp" && ipFamily === "v6") return 3;
+      if (kind === "srflx" && proto === "udp" && ipFamily === "v6") return 4;
+      if (kind === "mdns") return 5;
+      if ((kind === "host" || kind === "srflx") && proto === "tcp") return 6;
+      return 7;
     }
 
     function packCandidates(list) {
@@ -759,16 +815,28 @@
       });
     }
 
+    function formatShortTime(ts = Date.now()) {
+      const d = new Date(ts);
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      const ss = String(d.getSeconds()).padStart(2, "0");
+      return `${hh}:${mm}:${ss}`;
+    }
+
     function createDiagTracker(elId) {
       const state = {
         brokers: lastBrokerStatus,
         step: "aguardando",
         ice: "new",
         dtls: "new",
+        pair: "",
         local: { host: 0, mdns: 0, srflx: 0, relay: 0 },
         remote: { host: 0, mdns: 0, srflx: 0, relay: 0 },
+        events: [],
         error: ""
       };
+      let lastEventLabel = "";
+      let lastEventAt = 0;
 
       function render() {
         const el = document.getElementById(elId);
@@ -777,9 +845,15 @@
         const r = state.remote;
         const lines = [
           `Brokers: ${state.brokers}`,
-          `Sinal: ${state.step} | ICE: ${state.ice} | DTLS: ${state.dtls}`,
-          `Cand L: ${l.host}/${l.mdns}/${l.srflx}/${l.relay} | R: ${r.host}/${r.mdns}/${r.srflx}/${r.relay} (h/m/s/r)`
+          `Sinal: ${state.step} | ICE: ${state.ice} | DTLS: ${state.dtls}`
         ];
+        if (state.pair) {
+          lines.push(`Par: ${state.pair}`);
+        }
+        lines.push(`Cand L: ${l.host}/${l.mdns}/${l.srflx}/${l.relay} | R: ${r.host}/${r.mdns}/${r.srflx}/${r.relay} (h/m/s/r)`);
+        if (state.events.length) {
+          lines.push(`Log: ${state.events.join(" → ")}`);
+        }
         if (state.error) {
           lines.push(`Erro: ${state.error}`);
         }
@@ -793,6 +867,23 @@
         setStep(step) { state.step = step; render(); },
         setIce(ice) { state.ice = ice || "—"; render(); },
         setDtls(dtls) { state.dtls = dtls || "—"; render(); },
+        setPair(p) {
+          if (p && p !== state.pair) {
+            state.pair = p;
+            render();
+          }
+        },
+        logEvent(label) {
+          const clean = String(label || "").trim();
+          if (!clean) return;
+          const now = Date.now();
+          if (clean === lastEventLabel && now - lastEventAt < 500) return;
+          lastEventLabel = clean;
+          lastEventAt = now;
+          state.events.push(`${formatShortTime(now)} ${clean}`);
+          if (state.events.length > 5) state.events.shift();
+          render();
+        },
         addLocal(sdpStr) {
           const kind = classifyCandidate(sdpStr);
           if (kind) { state.local[kind] += 1; render(); }
@@ -835,6 +926,14 @@
 
     // --- Runtime State ---
 
+    const TAB_ID = randomHex(6);
+    let tabChannel = null;
+    try {
+      if (typeof BroadcastChannel === "function") {
+        tabChannel = new BroadcastChannel("sentinelacam_v2_tabs");
+      }
+    } catch (_) {}
+
     let pc = null;
     let localStream = null;
     let talkTrack = null;
@@ -858,9 +957,12 @@
     // Camera signaling state
     let camIdValue = null;
     let camActiveCallId = "";
+    let camActiveViewerId = "";
+    let camSeenCallIds = new Set();
     let camRemoteDescSet = false;
     let camRemoteCands = new Set();
     let camDiagTracker = null;
+    let lastPresenceSentAt = 0;
 
     // Monitor signaling / auto-reconnect / stats state
     let monActiveTopic = null;
@@ -868,11 +970,91 @@
     let monHouseKey = "";
     let autoReconnectTimer = null;
     let checkingTimeout = null;
+    let stableTimer = null;
     let reconnectAttempt = 0;
+    let autoReconnectEnabled = true;
+    let pendingResumeOnVisible = false;
+    let monWatchSeq = 0;
+    let lastCameraListSig = "";
     let statsTimer = null;
     let monDiagTracker = null;
     let latestCamerasMap = new Map();
     let perCallCleanups = [];
+
+    function handleTabTakeover(role, otherTabId) {
+      if (!otherTabId || otherTabId === TAB_ID) return;
+
+      if (role === "monitor" && isMonitorModeActive && (activeMonitorCamera || pc)) {
+        activeMonitorCamera = null;
+        pendingResumeOnVisible = false;
+        monWatchSeq += 1;
+        closePeerConnection();
+        const badge = document.getElementById("iceBadge");
+        if (badge) {
+          badge.textContent = "Pausado";
+          badge.className = "badge off";
+        }
+        if (monDiagTracker) monDiagTracker.logEvent("aba pausada");
+        setLiveHint(
+          "Outra aba do Monitor assumiu a câmera. Feche abas antigas ou toque em Assistir para voltar aqui.",
+          true
+        );
+      }
+
+      if (role === "camera" && isCameraModeActive) {
+        isCameraModeActive = false;
+        camActiveCallId = "";
+        camActiveViewerId = "";
+        camRemoteDescSet = false;
+        camRemoteCands = new Set();
+        stopPresenceTimer();
+        stopWakeLock();
+        closePeerConnection();
+        disconnectMesh();
+        if (mediaRecorder && mediaRecorder.state === "recording") {
+          try { mediaRecorder.stop(); } catch (_) {}
+        }
+        if (localStream) {
+          localStream.getTracks().forEach((t) => t.stop());
+          localStream = null;
+        }
+        const badge = document.getElementById("camIceBadge");
+        if (badge) {
+          badge.textContent = "Substituída";
+          badge.className = "badge off";
+        }
+        document.getElementById("camStatus").textContent =
+          "Outra aba da Câmera assumiu neste aparelho. Feche esta aba antiga.";
+      }
+    }
+
+    function claimTabRole(role) {
+      const storageKey = role === "monitor" ? STORAGE_KEYS.activeMonTab : STORAGE_KEYS.activeCamTab;
+      try {
+        localStorage.setItem(storageKey, `${TAB_ID}:${Date.now()}`);
+      } catch (_) {}
+      if (tabChannel) {
+        try {
+          tabChannel.postMessage({ type: `claim_${role}`, tabId: TAB_ID });
+        } catch (_) {}
+      }
+    }
+
+    if (tabChannel) {
+      tabChannel.onmessage = (ev) => {
+        const data = ev && ev.data;
+        if (!data || !data.tabId) return;
+        if (data.type === "claim_monitor") handleTabTakeover("monitor", data.tabId);
+        if (data.type === "claim_camera") handleTabTakeover("camera", data.tabId);
+      };
+    }
+
+    window.addEventListener("storage", (e) => {
+      if (!e || !e.newValue) return;
+      const otherTabId = String(e.newValue).split(":")[0];
+      if (e.key === STORAGE_KEYS.activeMonTab) handleTabTakeover("monitor", otherTabId);
+      if (e.key === STORAGE_KEYS.activeCamTab) handleTabTakeover("camera", otherTabId);
+    });
 
     function updateBrokerUI(text) {
       lastBrokerStatus = text;
@@ -895,6 +1077,13 @@
       if (checkingTimeout) {
         clearTimeout(checkingTimeout);
         checkingTimeout = null;
+      }
+    }
+
+    function clearStableTimer() {
+      if (stableTimer) {
+        clearTimeout(stableTimer);
+        stableTimer = null;
       }
     }
 
@@ -1002,11 +1191,31 @@
     }
 
     document.addEventListener("visibilitychange", async () => {
-      if (!isCameraModeActive) return;
-      publishCameraPresence();
-      if (document.visibilityState === "visible") {
-        await acquireWakeLock();
-        await ensureLocalStreamAlive();
+      if (isCameraModeActive) {
+        publishCameraPresence(false);
+        if (document.visibilityState === "visible") {
+          await acquireWakeLock();
+          await ensureLocalStreamAlive();
+        }
+        return;
+      }
+
+      if (
+        isMonitorModeActive &&
+        document.visibilityState === "visible" &&
+        pendingResumeOnVisible &&
+        activeMonitorCamera &&
+        autoReconnectEnabled
+      ) {
+        let ownedByOther = false;
+        try {
+          const owner = localStorage.getItem(STORAGE_KEYS.activeMonTab) || "";
+          ownedByOther = Boolean(owner && !owner.startsWith(TAB_ID + ":"));
+        } catch (_) {}
+        if (!ownedByOther) {
+          pendingResumeOnVisible = false;
+          window.watchCamera(activeMonitorCamera.id, activeMonitorCamera.name, true);
+        }
       }
     });
 
@@ -1019,7 +1228,7 @@
         case "completed":
           return { text: "Ao vivo", cls: "badge on" };
         case "disconnected":
-          return { text: "Reconectando...", cls: "badge warn" };
+          return { text: "Oscilando...", cls: "badge warn" };
         case "failed":
           return { text: "Falha de rede", cls: "badge err" };
         case "closed":
@@ -1057,6 +1266,7 @@
     function closePeerConnection() {
       clearAutoReconnectTimer();
       clearCheckingTimeout();
+      clearStableTimer();
       stopStatsMonitor();
       clearPerCallCleanups();
       cameraVideoSender = null;
@@ -1077,8 +1287,13 @@
       isCameraModeActive = false;
       isMonitorModeActive = false;
       activeMonitorCamera = null;
+      pendingResumeOnVisible = false;
+      lastCameraListSig = "";
+      monWatchSeq += 1;
       reconnectAttempt = 0;
       camActiveCallId = "";
+      camActiveViewerId = "";
+      camSeenCallIds = new Set();
       camRemoteDescSet = false;
       camRemoteCands = new Set();
       camDiagTracker = null;
@@ -1086,6 +1301,7 @@
       stopPresenceTimer();
       stopMonitorRerenderTimer();
       stopWakeLock();
+      clearStableTimer();
       closePeerConnection();
       disconnectMesh();
       if (talkTrack) {
@@ -1207,9 +1423,12 @@
       return 100;
     }
 
-    async function publishCameraPresence() {
+    async function publishCameraPresence(force = false) {
       if (!isCameraModeActive || !mqttMesh || !activeCrypto || !camIdValue) return;
       if (!mqttMesh.hasConnectedBroker()) return;
+      const now = Date.now();
+      if (!force && now - lastPresenceSentAt < 4000) return;
+      lastPresenceSentAt = now;
       try {
         const batteryLevel = await readBatteryLevel();
         const name = (document.getElementById("camNameInput").value.trim() || "Sala").slice(0, 40);
@@ -1226,8 +1445,8 @@
 
     function startPresenceLoop() {
       stopPresenceTimer();
-      publishCameraPresence();
-      presenceTimer = setInterval(publishCameraPresence, PRESENCE_INTERVAL_MS);
+      publishCameraPresence(true);
+      presenceTimer = setInterval(() => publishCameraPresence(false), PRESENCE_INTERVAL_MS);
     }
 
     window.enterCameraMode = (opts = {}) => {
@@ -1291,6 +1510,8 @@
         document.getElementById("localVideo").srcObject = localStream;
         await refreshSwitchCameraButton();
 
+        claimTabRole("camera");
+
         localStorage.setItem(STORAGE_KEYS.cameraKey, formattedKey);
         localStorage.setItem(STORAGE_KEYS.cameraName, name);
         document.getElementById("pairKeyInput").value = formattedKey;
@@ -1299,6 +1520,8 @@
         camIdValue = getOrCreateCameraId();
         isCameraModeActive = true;
         camActiveCallId = "";
+        camActiveViewerId = "";
+        camSeenCallIds = new Set();
         camRemoteDescSet = false;
         camRemoteCands = new Set();
 
@@ -1314,14 +1537,16 @@
           aesKey: cryptoMat.aesKey,
           onBrokerStatusChange: (statusText) => {
             updateBrokerUI(statusText);
-            if (isCameraModeActive && mqttMesh?.hasConnectedBroker()) {
-              publishCameraPresence();
+          },
+          onBrokerConnected: () => {
+            if (isCameraModeActive) {
+              publishCameraPresence(true);
             }
           },
           onMessage: async (topic, msg) => {
             if (!isCameraModeActive) return;
             if (topic === ctrlTopic && msg.type === "ping") {
-              publishCameraPresence();
+              publishCameraPresence(false);
               return;
             }
             if (topic === reqTopic) {
@@ -1353,13 +1578,33 @@
       }
 
       if (msg.type !== "offer" || !msg.offer) return;
-      if (msg.callId === camActiveCallId) return;
+      if (camSeenCallIds.has(msg.callId) || msg.callId === camActiveCallId) return;
 
-      // Ignore stale offers older than 60s
-      if (typeof msg.ts === "number" && Date.now() - msg.ts > 60_000) return;
+      // Ignore stale offers older than OFFER_MAX_AGE_MS (tolerates cross-phone clock drift)
+      if (typeof msg.ts === "number" && Date.now() - msg.ts > OFFER_MAX_AGE_MS) return;
 
+      // Cross-tab / cross-device ping-pong guard: ignore auto-retry from another viewer while healthy live call is active
+      if (
+        msg.isAutoRetry === true &&
+        msg.viewerId &&
+        camActiveViewerId &&
+        msg.viewerId !== camActiveViewerId &&
+        pc &&
+        (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed")
+      ) {
+        if (camDiagTracker) camDiagTracker.logEvent("ign retry:" + String(msg.viewerId).slice(0, 4));
+        return;
+      }
+
+      camSeenCallIds.add(msg.callId);
+      if (camSeenCallIds.size > 50) {
+        const oldest = camSeenCallIds.values().next().value;
+        camSeenCallIds.delete(oldest);
+      }
       camActiveCallId = msg.callId;
+      camActiveViewerId = msg.viewerId ? String(msg.viewerId) : "";
       const thisCallId = msg.callId;
+      const viewerTag = camActiveViewerId ? camActiveViewerId.slice(0, 4) : "?";
       camRemoteDescSet = false;
       camRemoteCands = new Set();
 
@@ -1367,6 +1612,7 @@
       const diag = createDiagTracker("camDiag");
       camDiagTracker = diag;
       diag.setStep("Oferta recebida");
+      diag.logEvent(`offer(${viewerTag})`);
       updateBadge("camIceBadge", "checking");
       document.getElementById("camStatus").textContent = "Conectando com o Monitor...";
 
@@ -1397,6 +1643,7 @@
       currentPc.oniceconnectionstatechange = () => {
         if (pc !== currentPc) return;
         diag.setIce(currentPc.iceConnectionState);
+        diag.logEvent("ice:" + currentPc.iceConnectionState);
         updateBadge("camIceBadge", currentPc.iceConnectionState);
         if (currentPc.iceConnectionState === "connected" || currentPc.iceConnectionState === "completed") {
           document.getElementById("camStatus").textContent = "Transmitindo ao vivo para o Monitor!";
@@ -1410,6 +1657,13 @@
       currentPc.onconnectionstatechange = () => {
         if (pc !== currentPc) return;
         diag.setDtls(currentPc.connectionState);
+        if (
+          currentPc.connectionState === "connected" ||
+          currentPc.connectionState === "failed" ||
+          currentPc.connectionState === "disconnected"
+        ) {
+          diag.logEvent("dtls:" + currentPc.connectionState);
+        }
       };
 
       currentPc.onicecandidate = (e) => {
@@ -1453,11 +1707,13 @@
         const sentCount = await mqttMesh.publishEncrypted(ansTopic, {
           type: "answer",
           callId: thisCallId,
+          senderId: TAB_ID,
           answer: answer.sdp,
           camCandidates: packCandidates(localCandidates)
         });
         if (pc !== currentPc) return;
         diag.setStep(`Resposta enviada (${sentCount}b)`);
+        diag.logEvent(`ans(${sentCount}b)`);
 
         // 5. Apply bitrate cap AFTER setLocalDescription(answer)
         if (cameraVideoSender) {
@@ -1472,6 +1728,7 @@
               await mqttMesh.publishEncrypted(ansTopic, {
                 type: "cam_cands",
                 callId: thisCallId,
+                senderId: TAB_ID,
                 camCandidates: packCandidates(localCandidates)
               });
             } catch (_) {}
@@ -1541,45 +1798,57 @@
       const listEl = document.getElementById("camerasList");
       if (!listEl) return;
       if (latestCamerasMap.size === 0) {
-        listEl.innerHTML = "Nenhuma câmera pareada ainda. Envie o Link de Pareamento acima para o celular antigo.";
+        if (lastCameraListSig !== "__empty__") {
+          listEl.innerHTML = "Nenhuma câmera pareada ainda. Envie o Link de Pareamento acima para o celular antigo.";
+          lastCameraListSig = "__empty__";
+        }
         return;
       }
-      listEl.innerHTML = "";
       const now = Date.now();
       const sorted = Array.from(latestCamerasMap.values()).sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
+      const sig = sorted.map((cam) => {
+        const isOnline = Boolean(cam.lastSeen && (now - cam.lastSeen) < CAMERA_ONLINE_TTL_MS);
+        const battery = typeof cam.batteryLevel === "number" ? cam.batteryLevel : "";
+        return `${cam.id}|${cam.name || "Câmera"}|${isOnline ? 1 : 0}|${battery}|${cam.pageVisible === false ? 0 : 1}`;
+      }).join(";;");
 
-      sorted.forEach((cam) => {
-        const camId = cam.id;
-        const camName = cam.name || "Câmera";
-        const battery = typeof cam.batteryLevel === "number" ? ` • Bateria ${cam.batteryLevel}%` : "";
-        const isOnline = cam.lastSeen && (now - cam.lastSeen) < CAMERA_ONLINE_TTL_MS;
-        const screenNote = isOnline && cam.pageVisible === false ? " • Tela apagada / 2º plano" : "";
+      if (sig !== lastCameraListSig || listEl.children.length === 0) {
+        lastCameraListSig = sig;
+        listEl.innerHTML = "";
 
-        const item = document.createElement("div");
-        item.className = "row cam-item";
+        sorted.forEach((cam) => {
+          const camId = cam.id;
+          const camName = cam.name || "Câmera";
+          const battery = typeof cam.batteryLevel === "number" ? ` • Bateria ${cam.batteryLevel}%` : "";
+          const isOnline = cam.lastSeen && (now - cam.lastSeen) < CAMERA_ONLINE_TTL_MS;
+          const screenNote = isOnline && cam.pageVisible === false ? " • Tela apagada / 2º plano" : "";
 
-        const info = document.createElement("div");
-        const strong = document.createElement("strong");
-        strong.textContent = camName;
-        const br = document.createElement("br");
-        const meta = document.createElement("span");
-        meta.style.fontSize = "0.8rem";
-        meta.style.color = (isOnline && cam.pageVisible === false) ? "#fcd34d" : isOnline ? "#86efac" : "var(--muted)";
-        meta.textContent = (isOnline ? "Online" : "Offline") + battery + screenNote;
-        info.append(strong, br, meta);
+          const item = document.createElement("div");
+          item.className = "row cam-item";
 
-        const actions = document.createElement("div");
-        actions.className = "row";
+          const info = document.createElement("div");
+          const strong = document.createElement("strong");
+          strong.textContent = camName;
+          const br = document.createElement("br");
+          const meta = document.createElement("span");
+          meta.style.fontSize = "0.8rem";
+          meta.style.color = (isOnline && cam.pageVisible === false) ? "#fcd34d" : isOnline ? "#86efac" : "var(--muted)";
+          meta.textContent = (isOnline ? "Online" : "Offline") + battery + screenNote;
+          info.append(strong, br, meta);
 
-        const btnWatch = document.createElement("button");
-        btnWatch.className = "small";
-        btnWatch.textContent = "Assistir";
-        btnWatch.addEventListener("click", () => window.watchCamera(camId, camName, false));
+          const actions = document.createElement("div");
+          actions.className = "row";
 
-        actions.append(btnWatch);
-        item.append(info, actions);
-        listEl.appendChild(item);
-      });
+          const btnWatch = document.createElement("button");
+          btnWatch.className = "small";
+          btnWatch.textContent = "Assistir";
+          btnWatch.addEventListener("click", () => window.watchCamera(camId, camName, false));
+
+          actions.append(btnWatch);
+          item.append(info, actions);
+          listEl.appendChild(item);
+        });
+      }
 
       if (activeMonitorCamera && latestCamerasMap.has(activeMonitorCamera.id)) {
         const camData = latestCamerasMap.get(activeMonitorCamera.id);
@@ -1653,6 +1922,8 @@
       closePeerConnection();
       isCameraModeActive = false;
       isMonitorModeActive = true;
+      lastCameraListSig = "";
+      pendingResumeOnVisible = false;
 
       document.getElementById("screenHome").classList.add("hidden");
       document.getElementById("screenCamera").classList.add("hidden");
@@ -1718,6 +1989,8 @@
       }
       closePeerConnection();
       activeMonitorCamera = null;
+      pendingResumeOnVisible = false;
+      lastCameraListSig = "";
       document.getElementById("liveCard").classList.add("hidden");
 
       monHouseKey = generateSecretKey();
@@ -1738,9 +2011,31 @@
       }
     };
 
+    window.toggleAutoReconnect = () => {
+      autoReconnectEnabled = !autoReconnectEnabled;
+      const btn = document.getElementById("btnAutoReconn");
+      if (btn) btn.textContent = autoReconnectEnabled ? "Auto-reconectar: ON" : "Auto-reconectar: OFF";
+      if (!autoReconnectEnabled) {
+        clearAutoReconnectTimer();
+        pendingResumeOnVisible = false;
+      }
+    };
+
     function scheduleAutoReconnect(camId, camName, delayMs, reasonText) {
       if (!activeMonitorCamera || activeMonitorCamera.id !== camId) return;
       clearAutoReconnectTimer();
+
+      if (!autoReconnectEnabled) {
+        if (monDiagTracker) monDiagTracker.logEvent("reconn:off");
+        setLiveHint(`${reasonText} (auto-reconexão pausada — toque em Reconectar)`, true);
+        return;
+      }
+
+      if (document.hidden) {
+        pendingResumeOnVisible = true;
+        if (monDiagTracker) monDiagTracker.logEvent("paused:bg");
+        return;
+      }
 
       if (reconnectAttempt >= MAX_AUTO_RECONNECTS) {
         updateBadge("iceBadge", "failed");
@@ -1756,6 +2051,11 @@
       autoReconnectTimer = setTimeout(() => {
         autoReconnectTimer = null;
         if (!activeMonitorCamera || activeMonitorCamera.id !== camId) return;
+        if (!autoReconnectEnabled) return;
+        if (document.hidden) {
+          pendingResumeOnVisible = true;
+          return;
+        }
         reconnectAttempt += 1;
         window.watchCamera(camId, camName, true);
       }, delayMs);
@@ -1775,6 +2075,23 @@
       return "—";
     }
 
+    function formatCandidateShort(cand) {
+      if (!cand) return "?";
+      const type = cand.candidateType || "?";
+      const addr = String(cand.address || cand.ip || "");
+      const fam = addr.includes(".local") ? "mdns" : addr.includes(":") ? "v6" : addr ? "v4" : "?";
+      const proto = String(cand.protocol || "?").toLowerCase();
+      return `${type}(${fam}/${proto})`;
+    }
+
+    function formatActivePairSummary(pair, report) {
+      if (!pair || !report) return "";
+      const localCand = pair.localCandidateId ? report.get(pair.localCandidateId) : null;
+      const remoteCand = pair.remoteCandidateId ? report.get(pair.remoteCandidateId) : null;
+      if (!localCand && !remoteCand) return "";
+      return `${formatCandidateShort(localCand)} ↔ ${formatCandidateShort(remoteCand)}`;
+    }
+
     function startStatsMonitor(currentPc, camId, camName) {
       stopStatsMonitor();
       const statsEl = document.getElementById("liveStats");
@@ -1785,7 +2102,7 @@
       let prevTime = null;
       let stallIntervals = 0;
 
-      statsTimer = setInterval(async () => {
+      const pollStats = async () => {
         if (pc !== currentPc) {
           stopStatsMonitor();
           return;
@@ -1810,6 +2127,11 @@
 
           const activePair = (selectedPairId && report.get(selectedPairId)) || nominatedPair || succeededPair;
           const netLabel = formatNetworkType(activePair, report);
+          if (activePair && monDiagTracker) {
+            const pairSummary = formatActivePairSummary(activePair, report);
+            if (pairSummary) monDiagTracker.setPair(pairSummary);
+          }
+
           const now = Date.now();
           const bytes = videoInbound?.bytesReceived ?? 0;
           const frames = videoInbound?.framesDecoded ?? 0;
@@ -1845,7 +2167,11 @@
           prevFrames = frames;
           prevTime = now;
         } catch (_) {}
-      }, 3000);
+      };
+
+      const initialStatsTimer = setTimeout(pollStats, 1500);
+      perCallCleanups.push(() => clearTimeout(initialStatsTimer));
+      statsTimer = setInterval(pollStats, 3000);
     }
 
     window.unlockLocalNetwork = async () => {
@@ -1866,7 +2192,11 @@
     window.watchCamera = async (camId, camName, isAutoRetry = false) => {
       if (!isAutoRetry) {
         reconnectAttempt = 0;
+        claimTabRole("monitor");
       }
+      monWatchSeq += 1;
+      const mySeq = monWatchSeq;
+      pendingResumeOnVisible = false;
       activeMonitorCamera = { id: camId, name: camName };
       closePeerConnection();
 
@@ -1899,7 +2229,7 @@
       remoteVideo.srcObject = null;
 
       const customTurn = await resolveCustomTurnServers();
-      if (!activeMonitorCamera || activeMonitorCamera.id !== camId) return;
+      if (mySeq !== monWatchSeq || !activeMonitorCamera || activeMonitorCamera.id !== camId) return;
 
       const currentPc = new RTCPeerConnection(buildIceConfig(customTurn));
       pc = currentPc;
@@ -1909,6 +2239,7 @@
       let remoteDescSet = false;
       let offerSent = false;
       let answerReceived = false;
+      let acceptedCamTabId = null;
 
       const reqTopic = `${activeCrypto.topicPrefix}/sig/req/${camId}`;
       const ansTopic = `${activeCrypto.topicPrefix}/sig/ans/${camId}`;
@@ -1920,9 +2251,13 @@
 
       monActiveHandler = async (msg) => {
         if (pc !== currentPc || !msg || msg.callId !== callId) return;
+        if (acceptedCamTabId && msg.senderId && msg.senderId !== acceptedCamTabId) return;
+
         if (msg.type === "answer" && msg.answer && !remoteDescSet) {
+          acceptedCamTabId = msg.senderId || null;
           answerReceived = true;
           diag.setStep("Resposta recebida");
+          diag.logEvent("ans");
           try {
             await currentPc.setRemoteDescription({ type: "answer", sdp: msg.answer });
             remoteDescSet = true;
@@ -1961,26 +2296,46 @@
         if (pc !== currentPc) return;
         const state = currentPc.iceConnectionState;
         diag.setIce(state);
+        diag.logEvent("ice:" + state);
         updateBadge("iceBadge", state);
 
         if (state === "connected" || state === "completed") {
           clearCheckingTimeout();
           clearAutoReconnectTimer();
-          reconnectAttempt = 0;
+          pendingResumeOnVisible = false;
+          clearStableTimer();
+          stableTimer = setTimeout(() => {
+            stableTimer = null;
+            if (pc === currentPc && (currentPc.iceConnectionState === "connected" || currentPc.iceConnectionState === "completed")) {
+              reconnectAttempt = 0;
+              diag.logEvent("estavel");
+            }
+          }, STABLE_CONNECTION_MS);
           refreshLiveHintForActiveCamera(DEFAULT_LIVE_HINT);
         } else if (state === "disconnected") {
           clearCheckingTimeout();
+          clearStableTimer();
           const delay = DISCONNECT_BACKOFF_MS[Math.min(reconnectAttempt, DISCONNECT_BACKOFF_MS.length - 1)];
           scheduleAutoReconnect(camId, camName, delay, "Conexão interrompida");
         } else if (state === "failed") {
           clearCheckingTimeout();
+          clearStableTimer();
           scheduleAutoReconnect(camId, camName, FAILED_RETRY_MS, "Falha de rede P2P");
         }
       };
 
       currentPc.onconnectionstatechange = () => {
         if (pc !== currentPc) return;
-        diag.setDtls(currentPc.connectionState);
+        const cState = currentPc.connectionState;
+        diag.setDtls(cState);
+        if (cState === "connected" || cState === "failed" || cState === "disconnected") {
+          diag.logEvent("dtls:" + cState);
+        }
+        if (cState === "failed" && !autoReconnectTimer) {
+          clearCheckingTimeout();
+          clearStableTimer();
+          scheduleAutoReconnect(camId, camName, FAILED_RETRY_MS, "Falha DTLS/P2P");
+        }
       };
 
       checkingTimeout = setTimeout(() => {
@@ -2015,32 +2370,36 @@
         await currentPc.setLocalDescription(offer);
         diag.setStep("Reunindo rede...");
         await waitForIceGathering(currentPc, ICE_GATHER_WAIT_MS);
-        if (pc !== currentPc) return;
+        if (mySeq !== monWatchSeq || pc !== currentPc) return;
 
         const countBeforeSend = localCandidates.length;
         const offerPayload = {
           type: "offer",
           callId,
+          viewerId: TAB_ID,
+          isAutoRetry: Boolean(isAutoRetry),
           offer: offer.sdp,
           monCandidates: packCandidates(localCandidates),
           ...(customTurn.length ? { turnIceServersJson: JSON.stringify(customTurn) } : {})
         };
 
         diag.setStep("Enviando oferta (MQTT)...");
+        diag.logEvent(isAutoRetry ? `retry#${reconnectAttempt}` : "offer");
         const sentCount = await mqttMesh.publishEncrypted(reqTopic, offerPayload);
-        if (pc !== currentPc) return;
+        if (mySeq !== monWatchSeq || pc !== currentPc) return;
         offerSent = true;
         if (!answerReceived) {
           diag.setStep(`Oferta enviada (${sentCount}b)`);
         }
 
         const flushTimer = setTimeout(async () => {
-          if (pc !== currentPc || !mqttMesh) return;
+          if (mySeq !== monWatchSeq || pc !== currentPc || !mqttMesh) return;
           if (localCandidates.length > countBeforeSend) {
             try {
               await mqttMesh.publishEncrypted(reqTopic, {
                 type: "mon_cands",
                 callId,
+                viewerId: TAB_ID,
                 monCandidates: packCandidates(localCandidates)
               });
             } catch (_) {}
